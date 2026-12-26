@@ -181,6 +181,9 @@ internal class BedRenderer(val project: Project) : GLSurfaceView.Renderer {
     }
 }
 
+internal fun orbitTilt(current: Float, dragY: Float, height: Int) =
+    (current - dragY / height.coerceAtLeast(1) * 3f).coerceIn(0f, 1.54f)
+
 @SuppressLint("ViewConstructor")
 class PlateView(context: Context, project: Project, private val change: (String) -> Unit) : GLSurfaceView(context) {
     private val renderer = BedRenderer(project)
@@ -263,7 +266,7 @@ class PlateView(context: Context, project: Project, private val change: (String)
                     }
                 } else {
                     yaw += dx/width*5f
-                    tilt = (tilt+dy/height*3f).coerceIn(0f,1.54f)
+                    tilt = orbitTilt(tilt,dy,height)
                 }
                 redraw()
             }

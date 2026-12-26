@@ -16,6 +16,13 @@ class PlateTest {
     private fun towerAt(x: Float, y: Float) =
         estimateTower(Layout(towerX=listOf(x), towerY=listOf(y)),1,listOf(model))
 
+    @Test fun upwardOrbitIncreasesTiltAndStaysWithinLimits() {
+        assertEquals(.95f, orbitTilt(.65f, -100f, 1000), .0001f)
+        assertEquals(.35f, orbitTilt(.65f, 100f, 1000), .0001f)
+        assertEquals(1.54f, orbitTilt(.65f, -1000f, 1000))
+        assertEquals(0f, orbitTilt(.65f, 1000f, 1000))
+    }
+
     @Test fun meshCacheKeysAreIndependentOfBufferContents() {
         val data = ByteBuffer.allocateDirect(24)
         val mesh = Mesh(data,bounds,setOf(1),1)
