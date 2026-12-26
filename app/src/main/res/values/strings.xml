@@ -1,0 +1,4 @@
+<resources>
+    <string name="app_name">FlashForge Footsy</string>
+    <string name="open_file">Open a 3MF file</string>
+</resources>
