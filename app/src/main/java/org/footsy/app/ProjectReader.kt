@@ -11,7 +11,8 @@ import kotlin.math.abs
 data class Gradient(val range: List<Double>, val curve: String, val perPart: Boolean)
 data class Recipe(val ids: List<Int>, val ratios: List<Double>, val gradient: Gradient?)
 data class ColorRow(val id: Int, val hex: String, val material: String, val recipe: Recipe?)
-data class Project(val rows: List<ColorRow>, val sublayers: Boolean) {
+data class Project(val rows: List<ColorRow>, val sublayers: Boolean, val layout: Layout = Layout(),
+                   val plates: List<Plate> = emptyList(), val previewError: Boolean = false) {
     val physical = rows.filter { it.recipe == null }
     val mixes = rows.filter { it.recipe != null }
     val gradients = mixes.count { it.recipe?.gradient != null }
@@ -50,7 +51,16 @@ object ProjectReader {
                     require(stream.read() == -1)
                 }
                 require(java.util.zip.CRC32().apply { update(bytes) }.value == entry.crc)
-                parse(bytes.decodeToString(throwOnInvalidSequence = true))
+                val text = bytes.decodeToString(throwOnInvalidSequence = true)
+                val project = parse(text)
+                if (zip.getEntry("3D/3dmodel.model") == null) project
+                else try {
+                    project.mixes.forEach { it.recipe?.gradient?.weights() }
+                    val layout = Layout.read(text)
+                    project.copy(layout = layout, plates = ModelArchive(zip, layout, project.rows.size).load())
+                } catch (_: Exception) {
+                    project.copy(previewError = true)
+                }
             }
         } finally {
             check(copy.delete() || !copy.exists())

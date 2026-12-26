@@ -1,0 +1,177 @@
+package org.footsy.app
+
+import com.google.gson.stream.JsonReader
+import com.google.gson.stream.JsonToken
+import java.io.ByteArrayOutputStream
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import kotlin.math.*
+
+data class Layout(
+    val width: Float = 256f, val depth: Float = 256f,
+    val towerX: List<Float> = emptyList(), val towerY: List<Float> = emptyList(),
+    val towerWidth: Float = 28f, val tower: Boolean = false
+) {
+    companion object {
+        fun read(text: String): Layout {
+            val fields = mutableMapOf<String, List<String>>()
+            val keys = setOf("printable_area", "wipe_tower_x", "wipe_tower_y", "prime_tower_width", "enable_prime_tower")
+            JsonReader(text.reader()).use { reader ->
+                reader.beginObject()
+                while (reader.hasNext()) {
+                    val key = reader.nextName()
+                    if (key !in keys) { reader.skipValue(); continue }
+                    require(key !in fields)
+                    fields[key] = if (reader.peek() == JsonToken.BEGIN_ARRAY) {
+                        reader.beginArray()
+                        val list = buildList {
+                            while (reader.hasNext()) { require(size < 128); add(reader.nextString()) }
+                        }
+                        reader.endArray()
+                        list
+                    } else listOf(reader.nextString())
+                }
+            }
+            val points = fields["printable_area"].orEmpty().map { it.split('x').map(String::toFloat) }
+            fun axis(i: Int) = if (points.isEmpty()) 256f else {
+                require(points.minOf { it[i] } == 0f)
+                points.maxOf { it[i] }.also { require(it in 1f..1000f) }
+            }
+            fun numbers(key: String) = fields[key].orEmpty().map { it.toFloat().also { x -> require(x.isFinite()) } }
+            return Layout(axis(0), axis(1), numbers("wipe_tower_x"), numbers("wipe_tower_y"),
+                (numbers("prime_tower_width").firstOrNull() ?: 28f).coerceIn(5f, 120f),
+                fields["enable_prime_tower"]?.firstOrNull() == "1")
+        }
+    }
+}
+
+data class Bounds(val l: Float, val b: Float, val r: Float, val t: Float, val height: Float) {
+    fun offset(x: Float, y: Float) = Bounds(l+x,b+y,r+x,t+y,height)
+    fun onBed() = l >= 0 && r <= 256 && b >= 0 && t <= 256 && height <= 256
+    fun overlaps(o: Bounds) = l < o.r && r > o.l && b < o.t && t > o.b
+}
+
+data class Mesh(val data: ByteBuffer, val bounds: Bounds, val colors: Set<Int>, val sourceFaces: Int,
+                val floor: Float = 0f)
+
+// Approximate saved curve knots linearly for display. Preserve tangents for slicing.
+internal fun Gradient.weights(): DoubleArray {
+    val knots = if (curve.isBlank()) listOf(0.0 to range.first(),1.0 to range.last()) else
+        curve.split('|').map {
+            val fields = it.split(',')
+            require(fields.size == 2 || fields.size == 4)
+            fields[0].toDouble() to fields[1].toDouble()
+        }
+    require(knots.size >= 2 && knots.all { it.first in 0.0..1.0 && it.second in 0.0..1.0 })
+    require(knots.zipWithNext().all { (a,b) -> a.first < b.first })
+    var i = 0
+    return DoubleArray(256) { index ->
+        val x = index/255.0
+        while (i < knots.lastIndex-1 && x > knots[i+1].first) i++
+        val (x0,y0) = knots[i]
+        val (x1,y1) = knots[i+1]
+        y0 + (y1-y0)*((x-x0)/(x1-x0)).coerceIn(0.0,1.0)
+    }
+}
+class Placement(val parts: List<Mesh>, val initial: Bounds, val tower: Boolean = false) {
+    var dx = 0f
+    var dy = 0f
+    val bounds get() = initial.offset(dx,dy)
+    fun move(x: Float, y: Float) {
+        dx = if (initial.r-initial.l <= 256) (dx+x).coerceIn(-initial.l,256-initial.r) else dx
+        dy = if (initial.t-initial.b <= 256) (dy+y).coerceIn(-initial.b,256-initial.t) else dy
+    }
+}
+
+class Plate(val number: Int, val objects: List<Placement>, val tower: Placement?) {
+    var showTower = tower != null
+    val visible get() = if (showTower && tower != null) objects + tower else objects
+    val colors = objects.flatMap { it.parts }.flatMap { it.colors }.toSortedSet()
+    fun spools(project: Project) = colors.flatMap { id ->
+        project.rows[id-1].recipe?.ids ?: listOf(id)
+    }.toSortedSet()
+    fun warning(): String? {
+        val items = visible.map { it.bounds }
+        if (items.any { !it.onBed() }) return "Outside the 256 mm build volume"
+        if (items.indices.any { i -> (0 until i).any { items[it].overlaps(items[i]) } })
+            return "Footprints overlap • check layout"
+        return null
+    }
+    fun reset() {
+        (objects + listOfNotNull(tower)).forEach { it.dx = 0f; it.dy = 0f }
+        showTower = tower != null
+    }
+}
+
+// The exact depth, brim and clearances are available only after slicing.
+internal fun estimateTower(layout: Layout, number: Int, objects: List<Placement>): Placement {
+    val width = layout.towerWidth
+    val h = objects.maxOf { it.bounds.height }.coerceIn(1f,256f)
+    fun box(x: Float,y: Float) = Bounds(x,y,x+width,y+32,h)
+    fun fits(b: Bounds): Boolean {
+        val brim = Bounds(b.l-5,b.b-5,b.r+5,b.t+5,h)
+        return brim.onBed() && objects.none { brim.overlaps(it.bounds) }
+    }
+    val source = box(layout.towerX.getOrNull(number-1) ?: (248f-width),
+        layout.towerY.getOrNull(number-1) ?: 8f)
+    if (fits(source)) return Placement(emptyList(),source,true)
+    for (y in 216 downTo 8 step 8) for (x in 8..240 step 8) {
+        val candidate = box(x.toFloat(),y.toFloat())
+        if (fits(candidate)) return Placement(emptyList(),candidate,true)
+    }
+    return Placement(emptyList(),box(8f,8f),true)
+}
+
+internal class Transform(raw: String?) {
+    private val m = (raw ?: "1 0 0 0 1 0 0 0 1 0 0 0").trim().split(Regex("\\s+")).map { it.toFloat() }
+    init { require(m.size == 12 && m.all { it.isFinite() }) }
+    fun apply(v: FloatArray, i: Int) {
+        val x = v[i]; val y = v[i+1]; val z = v[i+2]
+        for (a in 0..2) v[i+a] = m[a]*x + m[a+3]*y + m[a+6]*z + m[a+9]
+    }
+}
+
+internal object Geometry {
+    init { System.loadLibrary("footsy") }
+    external fun expand(xyz: FloatArray, faces: IntArray, paint: ByteArray, base: Int,
+                        usage: IntArray, limit: Int, destination: ByteBuffer?): Int
+}
+
+internal class RawMesh {
+    private var vertices = FloatArray(96)
+    private var faces = IntArray(128)
+    private val paint = ByteArrayOutputStream()
+    private var nv = 0
+    val vertexCount get() = nv/3
+    private var nf = 0
+    fun vertex(x: Float, y: Float, z: Float) {
+        if (nv == vertices.size) vertices = vertices.copyOf(nv*2)
+        vertices[nv++] = x; vertices[nv++] = y; vertices[nv++] = z
+    }
+    fun face(a: Int, b: Int, c: Int, code: String) {
+        if (nf == faces.size) faces = faces.copyOf(nf*2)
+        for (digit in code) paint.write(digit.digitToInt(16))
+        faces[nf++] = a; faces[nf++] = b; faces[nf++] = c; faces[nf++] = paint.size()
+    }
+    fun build(chain: List<Transform>, x: Float, y: Float, base: Int, count: Int, budget: Int): Mesh {
+        require(nv > 0 && nf > 0)
+        val xyz = vertices.copyOf(nv)
+        var l = Float.MAX_VALUE; var r = -l; var b = l; var t = -l; var h = -l
+        var floor = l
+        for (i in xyz.indices step 3) {
+            for (index in chain.indices.reversed()) chain[index].apply(xyz,i)
+            xyz[i] -= x; xyz[i+1] -= y
+            l = min(l,xyz[i]); r = max(r,xyz[i]); b = min(b,xyz[i+1]); t = max(t,xyz[i+1])
+            h = max(h,xyz[i+2])
+            floor = min(floor,xyz[i+2])
+        }
+        val used = IntArray(count+1)
+        val ids = faces.copyOf(nf)
+        val codes = paint.toByteArray()
+        val n = Geometry.expand(xyz,ids,codes,base,used,budget,null)
+        require(n in 1..budget)
+        val data = ByteBuffer.allocateDirect(n*24).order(ByteOrder.nativeOrder())
+        require(Geometry.expand(xyz,ids,codes,base,used,n,data) == n)
+        return Mesh(data, Bounds(l,b,r,t,h), used.indices.filter { used[it]!=0 }.toSet(), nf/4,floor)
+    }
+}

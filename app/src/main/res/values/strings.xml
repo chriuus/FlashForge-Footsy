@@ -1,4 +1,12 @@
 <resources>
     <string name="app_name">FlashForge Footsy</string>
     <string name="open_file">Open a 3MF file</string>
+    <string name="view_plate">View plate in 3D</string>
+    <string name="plate_title">Plate %1$d    ·    Creator 5</string>
+    <string name="plate_summary">Mesh slots %1$s    •    Mixes %2$d</string>
+    <string name="tower_on">Tower on</string>
+    <string name="bin_mode">Bin preview</string>
+    <string name="note_no_tower">256 mm bed • Preview colors are approximate.\nLayout only. No toolpaths, support check or file changes.</string>
+    <string name="note_tower">256 mm bed • Tower and colors are estimates.\nLayout only. No toolpaths, support check or file changes.</string>
+    <string name="note_bin">Bin preview only. A fitted bucket and firmware setup are required. No print settings have changed.</string>
 </resources>

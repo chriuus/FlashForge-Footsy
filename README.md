@@ -4,14 +4,14 @@ FlashForge Footsy is an independent Android app for inspecting the colors in Bam
 
 ## What works today
 
-**0.1.0-dev** is a read-only filament inspector. Select a local 3MF up to 128 MiB with the Android file picker. Footsy displays physical filament definitions, fixed mixes, gradient direction, per-part flags and mixed sublayer status. It works offline and requests no Android permissions.
+**0.2.0-dev** adds an interactive painted mesh preview and a temporary plate layout editor. Select a local 3MF up to 128 MiB. Footsy opens supported geometry on a 256 mm Creator 5 bed. The filament inspector shows physical definitions, fixed mixes, gradient direction, per-part flags and mixed sublayer status. The app works offline and requests no Android permissions.
 
-The inspector counts every definition, including unused colors. It cannot yet calculate the number of spools a plate needs. There is no printer connection in this build.
+The plate lists source slots referenced by the visible mesh, including recipe dependencies. Filaments lists all definitions, including unused colors. Support and feature assignments can require other spools. No slicing, printer connection or project export is implemented. Changes are temporary and the original file stays untouched.
 
 ## Roadmap
 
 - Convert compatible project settings while preserving geometry, paint, modifiers, plates and native mix recipes.
-- Move models and the prime tower on a plate, or select OpenCreator bucket purging on supported hardware.
+- Validate the sliced prime tower footprint and implement OpenCreator bucket purging on supported hardware.
 - Slice on the phone, preview actual layers and check assignments against loaded spools before confirming a print.
 
 These features are planned. Neither printer has been validated with the Android app yet.
@@ -21,15 +21,18 @@ These features are planned. Neither printer has been validated with the Android 
 - [Contributing](CONTRIBUTING.md)
 - [Privacy and project file boundaries](SECURITY.md)
 
-## Try the inspector
+## Try the preview
 
 1. Choose a local Bambu Studio 3MF or download an editable print profile from MakerWorld in your browser.
 2. Launch Footsy, tap **Open a 3MF file** and choose the download. The picker allows all extensions because file providers vary in how they identify 3MFs.
-3. Compare the colors with the source. A row such as **#2 40% + #4 60%** refers to two source IDs. It says nothing about which physical head will feed each color.
+3. Drag to orbit and pinch to zoom. The height slider cuts away the mesh. It does not show sliced layers. Gradient colors approximate the source curve using linear interpolation between knots.
+4. Tap **Move** for the top view. Drag a model or the amber tower. Bounds warnings use rectangles. **Reset** returns to the initial preview. **Next plate** cycles populated plates.
+5. Tap **Tower on** to hide a source tower for a bin preview. This has no firmware effect. The estimate uses the project width and a placeholder 32 mm depth. Invalid placements may be moved. Verify all clearances in a slicer.
+6. Tap **Filaments** to inspect definitions. A row such as **#2 40% + #4 60%** refers to two source IDs. Physical head assignments are a later step.
 
 ## Build from source
 
-Use Android Studio with JDK 17 or 21, Android SDK platform 36 and build tools 35.0.0. Set ANDROID_HOME or use Android Studio's local SDK path. On Windows run the following from this folder. On Linux or macOS use ./gradlew.
+Use Android Studio with JDK 17 or 21, Android SDK platform 36, build tools 35.0.0, NDK 27.0.12077973 and CMake 3.22.1. Set ANDROID_HOME or use Android Studio's local SDK path. The preview requires OpenGL ES 3.0 and ARM64 or x86-64. On Windows run the following from this folder. On Linux or macOS use ./gradlew.
 
 ```powershell
 .\gradlew.bat assembleDebug testDebugUnitTest lintDebug

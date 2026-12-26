@@ -18,6 +18,9 @@ class MainActivity : Activity() {
     private val soft = Color.parseColor("#B4C9CB")
     private lateinit var body: LinearLayout
     private lateinit var open: Button
+    private lateinit var inspector: ScrollView
+    private var viewport: PlateView? = null
+    private var unregisterBack: (() -> Unit)? = null
     private fun dp(n: Int) = (n * resources.displayMetrics.density).roundToInt()
     private fun shape(color: Int, radius: Int) = GradientDrawable().apply {
         setColor(color)
@@ -50,7 +53,7 @@ class MainActivity : Activity() {
             addView(ImageView(context).apply { setImageResource(R.drawable.footsy) }, dp(58), dp(58))
             label("FlashForge Footsy", 30, Color.WHITE, true)
             label("CREATOR 5 SERIES    /    PROJECT INSPECTOR", 12, mint, true)
-            label("Check the colors in a Bambu Studio project before preparing your plate.")
+            label("Inspect the colors and arrange a 3MF on a Creator 5 plate.")
             open = Button(context).apply {
                 setText(R.string.open_file)
                 isAllCaps = false
@@ -70,14 +73,23 @@ class MainActivity : Activity() {
             body = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
             addView(body)
             label("Offline preview build  ·  Read only  ·  128 MiB limit", 13)
-            label("Plate editing, slicing and printing are still in development.", 13)
+            label("Layout changes stay in memory. Slicing and printing are unavailable.", 13)
         }
         scroll.addView(page)
-        setContentView(scroll)
-        (lastNonConfigurationInstance as? Project)?.let { render(it) }
+        inspector = scroll
+        setContentView(inspector)
+        (lastNonConfigurationInstance as? Project)?.let { project ->
+            render(project)
+            val index = savedInstanceState?.getInt("plate",-1) ?: -1
+            if (index in project.plates.indices) showPlate(project,index)
+        }
     }
 
     private var displayed: Project? = null
+    override fun onSaveInstanceState(outState: Bundle) {
+        viewport?.let { outState.putInt("plate",displayed?.plates?.indexOf(it.plate) ?: -1) }
+        super.onSaveInstanceState(outState)
+    }
     @Deprecated("Platform retention for this small read-only screen")
     override fun onRetainNonConfigurationInstance(): Any? = displayed
 
@@ -89,7 +101,7 @@ class MainActivity : Activity() {
         open.isEnabled = false
         displayed = null
         body.removeAllViews()
-        body.label("Reading project…")
+        body.label("Reading geometry and painted surfaces…")
         worker.execute {
             val result = try {
                 contentResolver.openInputStream(uri)?.use { ProjectReader.inspect(it, cacheDir) }
@@ -98,7 +110,10 @@ class MainActivity : Activity() {
                 if (!isDestroyed && !isFinishing) {
                     open.isEnabled = true
                     body.removeAllViews()
-                    if (result != null) render(result)
+                    if (result != null) {
+                        render(result)
+                        if (result.plates.isNotEmpty()) showPlate(result)
+                    }
                     else body.label("Couldn’t read this project. Choose a Bambu Studio 3MF with supported filament settings, up to 128 MiB.", 16, Color.parseColor("#FFC591"))
                 }
             }
@@ -107,6 +122,13 @@ class MainActivity : Activity() {
 
     private fun render(p: Project) = with(body) {
         displayed = p
+        if (p.plates.isNotEmpty()) {
+            addView(Button(context).apply {
+                setText(R.string.view_plate)
+                isAllCaps = false
+                setOnClickListener { showPlate(p) }
+            })
+        } else label("Plate preview unavailable. This project has missing or unsupported geometry, or exceeds preview limits.",14,Color.parseColor("#FFCE89"))
         label("${p.physical.size} physical  ·  ${p.mixes.size} mixed  ·  ${p.rows.size} total", 19, Color.WHITE, true)
         label("These are definitions in the file. Unused spools are included. Required tools have not been checked.", 14)
         if (p.mixes.isNotEmpty()) {
@@ -142,6 +164,131 @@ class MainActivity : Activity() {
             label("   ${row.id}     ", 15, Color.WHITE, true)
             label(detail, 14)
         }, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(6) })
+    }
+
+    private fun closePlate() {
+        unregisterBack?.invoke()
+        unregisterBack = null
+        viewport = null
+        setContentView(inspector)
+    }
+
+    override fun onKeyUp(keyCode: Int, event: android.view.KeyEvent): Boolean {
+        if (android.os.Build.VERSION.SDK_INT < 33 && keyCode == android.view.KeyEvent.KEYCODE_BACK &&
+            !event.isCanceled && viewport != null) {
+            closePlate()
+            return true
+        }
+        return super.onKeyUp(keyCode,event)
+    }
+
+    override fun onResume() { super.onResume(); viewport?.onResume() }
+    override fun onPause() { viewport?.onPause(); super.onPause() }
+
+    private fun showPlate(p: Project, index: Int = 0) {
+        if (android.os.Build.VERSION.SDK_INT >= 33) {
+            val callback = android.window.OnBackInvokedCallback { closePlate() }
+            onBackInvokedDispatcher.registerOnBackInvokedCallback(
+                android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT, callback)
+            unregisterBack = { onBackInvokedDispatcher.unregisterOnBackInvokedCallback(callback) }
+        }
+        val panel = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(Color.parseColor("#0E1B20"))
+            setOnApplyWindowInsetsListener { v, i ->
+                @Suppress("DEPRECATION")
+                v.setPadding(dp(16)+i.systemWindowInsetLeft,i.systemWindowInsetTop+dp(8),
+                    dp(16)+i.systemWindowInsetRight,i.systemWindowInsetBottom+dp(12))
+                i
+            }
+        }
+        fun row() = LinearLayout(this).also { panel.addView(it,-1,-2) }
+        fun LinearLayout.control(title: String): Button {
+            val b = Button(context).apply {
+                text = title
+                isAllCaps = false
+                textSize = 14f
+                setPadding(dp(3),0,dp(3),0)
+            }
+            addView(b,LinearLayout.LayoutParams(0,dp(48),1f).apply { setMargins(dp(2),dp(2),dp(2),dp(2)) })
+            return b
+        }
+        fun Button.active(on: Boolean) {
+            background = shape(if (on) mint else Color.parseColor("#20373F"),12)
+            setTextColor(if (on) Color.parseColor("#0E1B20") else Color.WHITE)
+        }
+        val title = TextView(this).apply { textSize = 21f; setTextColor(Color.WHITE); setTypeface(typeface,Typeface.BOLD) }
+        panel.addView(title)
+        val summary = TextView(this).apply { textSize = 14f; setTextColor(mint) }
+        panel.addView(summary)
+        val status = TextView(this).apply { textSize = 14f; minLines = 2 }
+        val view = PlateView(this,p) { detail ->
+            val w = viewport?.plate?.warning()
+            status.setTextColor(if (w == null) soft else Color.parseColor("#FFCE89"))
+            status.text = listOfNotNull(detail,w).joinToString("\n")
+        }
+        viewport = view
+        if (index != 0) view.switch(p.plates[index],false)
+        panel.addView(view,LinearLayout.LayoutParams(-1,0,1f))
+        panel.addView(status)
+        val height = TextView(this).apply { textSize = 13f; setTextColor(soft) }
+        panel.addView(height)
+        val slider = SeekBar(this).apply { max = 100; progress = 100 }
+        panel.addView(slider,-1,dp(42))
+        val modes = row()
+        val orbit = modes.control("3D view")
+        val move = modes.control("Move")
+        val reset = modes.control("Reset")
+        val actions = row()
+        val colors = actions.control("Filaments")
+        val tower = actions.control("Tower")
+        val next = if (p.plates.size > 1) actions.control("Next plate") else null
+        val note = TextView(this).apply { textSize = 12f; setTextColor(soft); setPadding(dp(2),dp(8),0,0) }
+        panel.addView(note)
+        fun setHeight(progress: Int) {
+            view.clip(progress)
+            height.text = if (progress==100) "Full height   •   Slide to cut away the surface"
+            else "Geometry cutaway   •   %.1f mm".format(view.plate.objects.maxOf { it.initial.height }*progress/100)
+        }
+        slider.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(s: SeekBar?, progress: Int, user: Boolean) = setHeight(progress)
+            override fun onStartTrackingTouch(s: SeekBar?) {}
+            override fun onStopTrackingTouch(s: SeekBar?) {}
+        })
+        fun refresh() {
+            val plate = view.plate
+            title.text = getString(R.string.plate_title,plate.number)
+            val ids = plate.spools(p)
+            val mixes = plate.colors.count { p.rows[it-1].recipe != null }
+            summary.text = getString(R.string.plate_summary,ids.joinToString(),mixes)
+            val warn = plate.warning()
+            status.text = listOfNotNull(if (view.moving) "Drag a model or amber tower • pinch to zoom"
+                else "Drag to orbit • pinch to zoom",warn).joinToString("\n")
+            status.setTextColor(if (warn==null) soft else Color.parseColor("#FFCE89"))
+            orbit.active(!view.moving); move.active(view.moving); reset.active(false)
+            colors.active(false); next?.active(false)
+            tower.visibility = if (plate.tower==null) View.GONE else View.VISIBLE
+            tower.active(plate.showTower)
+            tower.setText(if (plate.showTower) R.string.tower_on else R.string.bin_mode)
+            note.setText(when {
+                plate.tower == null -> R.string.note_no_tower
+                plate.showTower -> R.string.note_tower
+                else -> R.string.note_bin
+            })
+            setHeight(slider.progress)
+        }
+        orbit.setOnClickListener { view.switch(view.plate,false); refresh() }
+        move.setOnClickListener { view.switch(view.plate,true); refresh() }
+        reset.setOnClickListener { view.plate.reset(); slider.progress=100; view.switch(view.plate,view.moving); refresh() }
+        colors.setOnClickListener { closePlate() }
+        tower.setOnClickListener { view.plate.showTower = !view.plate.showTower; refresh() }
+        next?.setOnClickListener {
+            view.switch(p.plates[(p.plates.indexOf(view.plate)+1)%p.plates.size],view.moving)
+            slider.progress=100
+            refresh()
+        }
+        refresh()
+        setContentView(panel)
     }
 
     override fun onDestroy() {

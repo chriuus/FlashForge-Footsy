@@ -1,0 +1,85 @@
+package org.footsy.app
+
+import org.junit.Assert.*
+import org.junit.Test
+import java.nio.ByteBuffer
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
+import java.io.ByteArrayOutputStream
+import org.junit.Rule
+import org.junit.rules.TemporaryFolder
+
+class PlateTest {
+    @get:Rule val cache = TemporaryFolder()
+    private val bounds = Bounds(30f,32f,100f,110f,17f)
+    private val model = Placement(listOf(Mesh(ByteBuffer.allocate(0),bounds,setOf(3,4),1)),bounds)
+    private fun towerAt(x: Float, y: Float) =
+        estimateTower(Layout(towerX=listOf(x), towerY=listOf(y)),1,listOf(model))
+
+    @Test fun towerPreservesOrRelocates() {
+        assertEquals(120f,towerAt(120f,10f).bounds.l)
+        for (x in listOf(25f, 101f, 300f)) {
+            val b = towerAt(x,50f).bounds
+            assertTrue(b.onBed() && !b.overlaps(bounds))
+            assertNotEquals(x,b.l)
+        }
+    }
+
+    @Test fun movementCollisionAndBin() {
+        val tower = towerAt(120f,50f)
+        val plate = Plate(1,listOf(model),tower)
+        assertNull(plate.warning())
+        tower.move(-80f,0f)
+        assertNotNull(plate.warning())
+        plate.showTower = false
+        assertNull(plate.warning())
+        model.move(-500f,500f)
+        assertEquals(0f,model.bounds.l)
+        assertEquals(256f,model.bounds.t)
+        plate.reset()
+        assertTrue(plate.showTower)
+        assertEquals(bounds,model.bounds)
+        assertEquals(tower.initial,tower.bounds)
+    }
+
+    @Test fun meshDependenciesExcludeUnusedAndVirtual() {
+        val project = Project((1..4).map {
+            ColorRow(it,"#000000","PLA",if (it==4) Recipe(listOf(2,3),listOf(0.4,0.6),null) else null)
+        },true)
+        assertEquals(setOf(2,3),Plate(1,listOf(model),null).spools(project))
+    }
+
+    @Test fun gradientDirectionAndKnots() {
+        val g = Gradient(listOf(0.9,0.1),"0,0.9|0.2,0.8|1,0.1",true)
+        assertEquals(0.9,g.weights().first(),1e-6)
+        assertEquals(0.8,g.weights()[51],1e-6)
+        assertEquals(0.1,g.weights().last(),1e-6)
+        assertThrows(IllegalArgumentException::class.java) { g.copy(curve="0,1|0,0").weights() }
+    }
+
+    @Test fun transformRespectsOrder() {
+        val v = floatArrayOf(1f,2f,3f)
+        Transform("0 1 0 -1 0 0 0 0 1 3 4 5").apply(v,0)
+        assertArrayEquals(floatArrayOf(1f,5f,8f),v,0f)
+    }
+
+    @Test fun unsafeOrCyclicXmlKeepsInspectorOnly() {
+        for (xml in listOf("<!DOCTYPE model><model/>",
+            "<model><resources><object id='1'><components><component objectid='1'/></components></object></resources><build><item objectid='1'/></build></model>",
+            "<model><build><item objectid='1' p:path='/3D/../bad.model'/></build></model>")) {
+            val buffer = ByteArrayOutputStream()
+            ZipOutputStream(buffer).use { out ->
+                out.putNextEntry(ZipEntry("Metadata/project_settings.config"))
+                out.write("""{"filament_colour":["#123456"]}""".toByteArray())
+                out.closeEntry()
+                out.putNextEntry(ZipEntry("3D/3dmodel.model"))
+                out.write(xml.toByteArray())
+                out.closeEntry()
+            }
+            val project = ProjectReader.inspect(buffer.toByteArray().inputStream(),cache.root)
+            assertTrue(project.previewError && project.plates.isEmpty())
+            assertEquals(1,project.physical.size)
+            assertTrue(cache.root.listFiles()!!.isEmpty())
+        }
+    }
+}
