@@ -15,6 +15,10 @@ import kotlin.math.*
 
 private const val VERTEX = """#version 300 es
 layout(location=0) in vec4 vertex;
+layout(location=1) in vec4 endpoint;
+uniform bool section;
+uniform vec2 pixelSize;
+uniform vec2 pan;
 uniform vec3 delta;
 uniform vec2 viewScale;
 uniform vec4 rotation;
@@ -24,6 +28,17 @@ void main(){
     world = vertex.xyz/64.0 + delta;
     slot = int(vertex.w);
     vec3 p = world-vec3(128.,128.,0.);
+    p.xy += pan;
+    if(section){
+        vec2 travel = (endpoint.xy - vertex.xy)/64.;
+        vec2 along = normalize(travel);
+        vec2 across = vec2(-along.y,along.x);
+        float side = (gl_VertexID % 2 == 0) ? -1. : 1.;
+        bool endPoint = gl_VertexID >= 2;
+        vec2 offset = across*side + along*(endPoint ? .3 : -.3);
+        gl_Position = vec4(viewScale*(p.xy+(endPoint ? travel : vec2(0.))) + pixelSize*offset,0.,1.);
+        return;
+    }
     float c=rotation.x, s=rotation.y;
     vec2 xy=mat2(c,s,-s,c)*p.xy;
     float a=rotation.z, b=rotation.w;
@@ -37,6 +52,7 @@ flat in int slot;
 uniform sampler2D palette;
 uniform float cutoff;
 uniform vec3 heights;
+uniform bool section;
 out vec4 pixel;
 void main(){
     if(slot == -1){
@@ -47,8 +63,11 @@ void main(){
             mix(vec3(.12,.21,.245),vec3(.24,.36,.39),line),1.);
         return;
     }
-    vec3 n = normalize(cross(dFdx(world),dFdy(world)));
-    float light=.61+.44*max(0.,dot(n,normalize(vec3(-.4,-.6,1.))));
+    float light=1.;
+    if(!section) {
+        vec3 n = normalize(cross(dFdx(world),dFdy(world)));
+        light=.61+.44*max(0.,dot(n,normalize(vec3(-.4,-.6,1.))));
+    }
     if(world.z>cutoff) discard;
     bool perPart = texelFetch(palette,ivec2(slot,0),0).a > .5;
     float z = perPart ? (world.z-heights.x)/max(.001,heights.y-heights.x) : world.z/max(.001,heights.z);
@@ -59,13 +78,19 @@ void main(){
 """
 
 internal data class Piece(val mesh: Mesh?,val dx: Float,val dy: Float,val tower: Bounds?)
-internal data class Frame(val parts: List<Piece>,val yaw: Float,val tilt: Float,val zoom: Float,val cut: Float)
+internal data class Frame(val parts: List<Piece>,val yaw: Float,val tilt: Float,val zoom: Float,val cut: Float,
+                          val plane: Float? = null,val panX: Float = 0f,val panY: Float = 0f)
 
 internal class BedRenderer(val project: Project) : GLSurfaceView.Renderer {
     @Volatile var frame = Frame(emptyList(),0f,0f,1f,512f)
     private var program = 0
     private var simple = 0
     private val buffers = java.util.IdentityHashMap<Mesh,Int>()
+    private data class Lines(val buffer: Int, val count: Int)
+    private val sections = java.util.IdentityHashMap<Mesh,Lines>()
+    private var lastPlane: Float? = null
+    private val lineStorage by lazy { ByteBuffer.allocateDirect(4*1024*1024).order(ByteOrder.nativeOrder()) }
+    var reportSection: ((Int) -> Unit)? = null
     private val boxVertices = ByteBuffer.allocateDirect(36*8).order(ByteOrder.nativeOrder())
     @Volatile var firstDraw: (() -> Unit)? = null
     private var w = 1
@@ -94,6 +119,8 @@ internal class BedRenderer(val project: Project) : GLSurfaceView.Renderer {
         glEnable(GL_DEPTH_TEST)
         glClearColor(.055f,.106f,.125f,1f)
         buffers.clear()
+        sections.clear()
+        lastPlane = null
         simple = buffer()
         val colors = ByteBuffer.allocateDirect(512*256*4)
         val rgb = project.rows.map { Color.parseColor(it.hex.take(7)) }
@@ -151,19 +178,65 @@ internal class BedRenderer(val project: Project) : GLSurfaceView.Renderer {
         glBufferData(GL_ARRAY_BUFFER,bytes,v,GL_STREAM_DRAW)
         draw(bytes/8)
     }
+    private fun prepareSection(f: Frame, z: Float): Int {
+        val meshes = f.parts.mapNotNull { it.mesh }
+        if (lastPlane != z || meshes.size != sections.size || meshes.any { !sections.containsKey(it) }) {
+            for (lines in sections.values) glDeleteBuffers(1,intArrayOf(lines.buffer),0)
+            sections.clear()
+            lastPlane = z
+            var total = 0
+            for (mesh in meshes) {
+                val count = Geometry.section(mesh.data,z,lineStorage)
+                if (count < 0 || total + count > 131072) {
+                    lastPlane = null
+                    return -1
+                }
+                total += count
+                val id = buffer()
+                glBindBuffer(GL_ARRAY_BUFFER,id)
+                if (count > 0) glBufferData(GL_ARRAY_BUFFER,count*32,lineStorage,GL_DYNAMIC_DRAW)
+                sections[mesh] = Lines(id,count)
+            }
+        }
+        return sections.values.sumOf { it.count }
+    }
+    private fun drawSection(mesh: Mesh, piece: Piece) {
+        val lines = sections.getValue(mesh)
+        if (lines.count == 0) return
+        glBindBuffer(GL_ARRAY_BUFFER,lines.buffer)
+        glUniform3f(uniform("delta"),piece.dx,piece.dy,0f)
+        glVertexAttribPointer(0,4,GL_FLOAT,false,32,0)
+        glVertexAttribPointer(1,4,GL_FLOAT,false,32,16)
+        glDrawArraysInstanced(GL_TRIANGLE_STRIP,0,4,lines.count)
+    }
     override fun onDrawFrame(gl: GL10?) {
         val f = frame
         glClear(GL_COLOR_BUFFER_BIT or GL_DEPTH_BUFFER_BIT)
         val span = min(w,h)*f.zoom/150f
         glUniform2f(uniform("viewScale"),span/w,span/h)
+        glUniform2f(uniform("pan"),f.panX,f.panY)
+        glUniform1i(uniform("section"),0)
         glUniform4f(uniform("rotation"),cos(f.yaw),sin(f.yaw),cos(f.tilt),sin(f.tilt))
         glUniform1f(uniform("cutoff"),f.cut)
         box(Bounds(0f,0f,256f,256f,-.2f),-1)
+        if (f.plane != null) {
+            val count = prepareSection(f,f.plane)
+            reportSection?.invoke(count)
+            if (count < 0) return
+            glUniform1i(uniform("section"),1)
+            val thickness = (min(w,h)*.005f).coerceIn(3f,9f)
+            glUniform2f(uniform("pixelSize"),thickness/w,thickness/h)
+            glEnableVertexAttribArray(1)
+            glVertexAttribDivisor(0,1)
+            glVertexAttribDivisor(1,1)
+            glDisable(GL_DEPTH_TEST)
+        }
         val height = f.parts.maxOfOrNull { it.mesh?.bounds?.height ?: 0f } ?: 0f
         for (piece in f.parts) {
             val mesh = piece.mesh
             if (mesh != null) {
                 glUniform3f(uniform("heights"),mesh.floor,mesh.bounds.height,height)
+                if (f.plane != null) { drawSection(mesh,piece); continue }
                 val id = buffers.getOrPut(mesh) {
                     val b = buffer()
                     glBindBuffer(GL_ARRAY_BUFFER,b)
@@ -172,7 +245,13 @@ internal class BedRenderer(val project: Project) : GLSurfaceView.Renderer {
                 }
                 glBindBuffer(GL_ARRAY_BUFFER,id)
                 draw(mesh.data.capacity()/8,piece.dx,piece.dy)
-            } else piece.tower?.let { box(it,0) }
+            } else if (f.plane == null) piece.tower?.let { box(it,0) }
+        }
+        if (f.plane != null) {
+            glVertexAttribDivisor(0,0)
+            glVertexAttribDivisor(1,0)
+            glDisableVertexAttribArray(1)
+            glEnable(GL_DEPTH_TEST)
         }
         if (f.parts.isNotEmpty()) firstDraw?.let {
             firstDraw = null
@@ -194,6 +273,20 @@ class PlateView(context: Context, project: Project, private val change: (String)
     private var tilt = .65f
     private var zoom = .85f
     private var cut = 512f
+    private var plane: Float? = null
+    private var panX = 0f
+    private var panY = 0f
+    fun onSectionResult(receive: (Int) -> Unit) {
+        renderer.reportSection = { count -> post { if (plane!=null) receive(count) } }
+    }
+    fun sectionAt(z: Float) {
+        if (plane == null) {
+            moving = false
+            yaw = 0f; tilt = 0f; zoom = 1f; cut = 512f
+        }
+        plane = z
+        redraw()
+    }
     private var px = 0f
     private var py = 0f
     var moving = false
@@ -216,6 +309,7 @@ class PlateView(context: Context, project: Project, private val change: (String)
         redraw()
     }
     fun switch(target: Plate, move: Boolean) {
+        plane = null; panX = 0f; panY = 0f
         plate = target
         moving = move
         selected = null
@@ -233,7 +327,7 @@ class PlateView(context: Context, project: Project, private val change: (String)
             if (obj.tower) listOf(Piece(null,0f,0f,obj.bounds))
             else obj.parts.map { Piece(it,obj.dx,obj.dy,null) }
         }
-        renderer.frame = Frame(pieces,yaw,tilt,zoom,cut)
+        renderer.frame = Frame(pieces,yaw,tilt,zoom,cut,plane,panX,panY)
         requestRender()
     }
     @SuppressLint("ClickableViewAccessibility")
@@ -259,7 +353,10 @@ class PlateView(context: Context, project: Project, private val change: (String)
             }
             MotionEvent.ACTION_MOVE -> {
                 val dx = event.x-px; val dy = event.y-py
-                if (moving) {
+                if (plane != null) {
+                    panX = (panX + dx*unit).coerceIn(-128f,128f)
+                    panY = (panY - dy*unit).coerceIn(-128f,128f)
+                } else if (moving) {
                     selected?.let {
                         it.move(dx*unit,-dy*unit)
                         change((if (it.tower) "Tower" else "Model") + "   X %.1f   Y %.1f mm".format(it.bounds.l,it.bounds.b))

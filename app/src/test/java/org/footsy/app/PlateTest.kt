@@ -23,6 +23,20 @@ class PlateTest {
         assertEquals(0f, orbitTilt(.65f, 1000f, 1000))
     }
 
+    @Test fun sectionCentersFollowSourceLayerHeights() {
+        val layout = Layout.read("""{"initial_layer_print_height":"0.2","layer_height":"0.08"}""")
+        val heights = SectionPlanes(layout,1.03f)
+        assertEquals(11,heights.count)
+        assertEquals(.1f,heights.center(0),1e-5f)
+        assertEquals(.24f,heights.center(1),1e-5f)
+        assertEquals(.96f,heights.center(10),1e-5f)
+        val cube = SectionPlanes(Layout(layerHeight=.16f),20f)
+        assertEquals(125,cube.count)
+        assertEquals(19.96f,cube.center(124),1e-5f)
+        assertEquals(100,SectionPlanes(Layout(),20f).count)
+        assertThrows(IllegalArgumentException::class.java) { heights.center(12) }
+    }
+
     @Test fun meshCacheKeysAreIndependentOfBufferContents() {
         val data = ByteBuffer.allocateDirect(24)
         val mesh = Mesh(data,bounds,setOf(1),1)

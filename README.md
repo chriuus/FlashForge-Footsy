@@ -4,9 +4,9 @@ FlashForge Footsy is an independent Android app for inspecting the colors in Bam
 
 ## What works today
 
-**0.2.1-dev** adds a loading spinner and faster full-detail rotation for dense painted meshes. Select a local 3MF up to 128 MiB. Footsy opens supported geometry in a temporary layout editor on a 256 mm Creator 5 bed. The filament inspector shows physical definitions, fixed mixes, gradient direction, per-part flags and mixed sublayer status. The app works offline and requests no Android permissions.
+**0.3.0-dev** adds a Section view powered by OrcaSlicer’s triangle intersection routine. Select a local 3MF up to 128 MiB. Footsy opens supported geometry in a temporary layout editor on a 256 mm Creator 5 bed. The filament inspector shows physical definitions, fixed mixes, gradient direction, per-part flags and mixed sublayer status. The app works offline and requests no Android permissions.
 
-The plate lists source slots referenced by the visible mesh, including recipe dependencies. Filaments lists all definitions, including unused colors. Support and feature assignments can require other spools. No slicing, printer connection or project export is implemented. Changes are temporary and the original file stays untouched.
+The plate lists source slots referenced by the visible mesh, including recipe dependencies. Filaments lists all definitions, including unused colors. Support and feature assignments can require other spools. Print toolpaths, printer connections and project export are still in development. Changes are temporary and the original file stays untouched.
 
 ## Roadmap
 
@@ -25,10 +25,11 @@ These features are planned. Neither printer has been validated with the Android 
 
 1. Choose a local Bambu Studio 3MF or download an editable print profile from MakerWorld in your browser.
 2. Launch Footsy, tap **Open a 3MF file** and choose the download. The picker allows all extensions because file providers vary in how they identify 3MFs.
-3. Drag to orbit and pinch to zoom. The height slider cuts away the mesh. It does not show sliced layers. Gradient colors approximate the source curve using linear interpolation between knots.
+3. Drag to orbit and pinch to zoom. Drag up toward a side view and down toward the top view. The height slider cuts away the mesh. It does not show sliced layers. Gradient colors approximate the source curve using linear interpolation between knots.
 4. Tap **Move** for the top view. Drag a model or the amber tower. Bounds warnings use rectangles. **Reset** returns to the initial preview. **Next plate** cycles populated plates.
 5. Tap **Tower on** to hide a source tower for a bin preview. This has no firmware effect. The estimate uses the project width and a placeholder 32 mm depth. Invalid placements may be moved. Verify all clearances in a slicer.
-6. Tap **Filaments** to inspect definitions. A row such as **#2 40% + #4 60%** refers to two source IDs. Physical head assignments are a later step.
+6. Tap **Section** to view painted outlines at a selected height. Drag to pan, pinch to zoom and use **− 1** or **+ 1** to step between nominal layers. The outlines show where the surface intersects the plane. No toolpaths or support structures are generated.
+7. Tap **Filaments** to inspect definitions. A row such as **#2 40% + #4 60%** refers to two source IDs. Physical head assignments are a later step.
 
 ## Build from source
 
@@ -42,6 +43,6 @@ The first build needs Gradle, Google and Maven repositories. Add `--offline` onc
 
 ## License
 
-[GNU AGPL v3 or later](LICENSE) for Footsy source. The Gradle wrapper and third-party build and runtime dependencies retain their own licenses. No upstream slicer binaries, private presets, sample models or printer credentials are distributed here.
+[GNU AGPL v3 or later](LICENSE) for Footsy source. The [section adapter](app/src/main/cpp/orca_facet.inc) includes a modified routine from OrcaSlicer 2.5.4. See [source attribution and limitations](docs/ENGINE.md). The Gradle wrapper and third-party build and runtime dependencies retain their own licenses. No upstream slicer binaries, private presets, sample models or printer credentials are distributed here.
 
 This community project is independent of Flashforge, Bambu Lab and the OpenCreator team.

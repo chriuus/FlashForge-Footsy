@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.22.1)
 project(footsy LANGUAGES CXX)
-add_library(footsy SHARED mesh.cpp)
+add_library(footsy SHARED mesh.cpp section.cpp)
 target_compile_features(footsy PRIVATE cxx_std_17)
 target_compile_options(footsy PRIVATE -O2 -Wall -Wextra -Werror)
 target_link_options(footsy PRIVATE -Wl,-z,max-page-size=16384)

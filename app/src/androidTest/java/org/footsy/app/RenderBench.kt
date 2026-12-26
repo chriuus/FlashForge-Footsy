@@ -53,6 +53,22 @@ class RenderBench : InstrumentationTestCase() {
             val first = timedFrame(0)
             val samples = (1..21).map { timedFrame(it) }.sorted()
             report("firstUs=$first medianUs=${samples[10]} p95Us=${samples[19]}")
+            val grid = SectionPlanes(p.layout,meshes.maxOf { it.bounds.height })
+            val counts = mutableListOf<Int>()
+            renderer.reportSection = { counts.add(it) }
+            val sections = (1..9).map {
+                val z = grid.center((grid.count-1)*it/10)
+                renderer.frame = Frame(parts,0f,0f,1f,512f,z)
+                measureNanoTime {
+                    renderer.onDrawFrame(null)
+                    GLES30.glFinish()
+                    check(GLES30.glGetError()==GLES30.GL_NO_ERROR)
+                } / 1000
+            }
+            assertEquals(9,counts.size)
+            assertTrue(counts.all { it >= 0 } && counts.any { it > 0 })
+            report("planes=${grid.count} segments=$counts medianSectionUs=${sections.sorted()[4]}")
+            timedFrame(1)
         } finally {
             eglMakeCurrent(display,EGL_NO_SURFACE,EGL_NO_SURFACE,EGL_NO_CONTEXT)
             if (context != EGL_NO_CONTEXT) eglDestroyContext(display,context)

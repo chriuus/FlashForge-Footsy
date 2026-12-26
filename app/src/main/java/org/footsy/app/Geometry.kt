@@ -9,12 +9,14 @@ import kotlin.math.*
 data class Layout(
     val width: Float = 256f, val depth: Float = 256f,
     val towerX: List<Float> = emptyList(), val towerY: List<Float> = emptyList(),
-    val towerWidth: Float = 28f, val tower: Boolean = false
+    val towerWidth: Float = 28f, val tower: Boolean = false,
+    val layerHeight: Float = .2f, val firstHeight: Float = .2f
 ) {
     companion object {
         fun read(text: String): Layout {
             val fields = mutableMapOf<String, List<String>>()
-            val keys = setOf("printable_area", "wipe_tower_x", "wipe_tower_y", "prime_tower_width", "enable_prime_tower")
+            val keys = setOf("printable_area", "wipe_tower_x", "wipe_tower_y", "prime_tower_width",
+                "enable_prime_tower", "layer_height", "initial_layer_print_height")
             JsonReader(text.reader()).use { reader ->
                 reader.beginObject()
                 while (reader.hasNext()) {
@@ -37,10 +39,26 @@ data class Layout(
                 points.maxOf { it[i] }.also { require(it in 1f..1000f) }
             }
             fun numbers(key: String) = fields[key].orEmpty().map { it.toFloat().also { x -> require(x.isFinite()) } }
+            fun spacing(key: String) = fields[key]?.firstOrNull()?.toFloatOrNull()?.takeIf { it in .02f..2f } ?: .2f
             return Layout(axis(0), axis(1), numbers("wipe_tower_x"), numbers("wipe_tower_y"),
                 (numbers("prime_tower_width").firstOrNull() ?: 28f).coerceIn(5f, 120f),
-                fields["enable_prime_tower"]?.firstOrNull() == "1")
+                fields["enable_prime_tower"]?.firstOrNull() == "1",
+                spacing("layer_height"), spacing("initial_layer_print_height"))
         }
+    }
+}
+
+// Nominal source planes only. Actual slicing can apply adaptive layers or rafts.
+internal class SectionPlanes(layout: Layout, height: Float) {
+    private val first = layout.firstHeight
+    private val step = layout.layerHeight
+    private val top = height.coerceAtLeast(0f)
+    // Follow Orca's fixed-height rule: stop before the next midpoint reaches
+    // the top. Ignore sub-micron floating-point noise near an exact boundary.
+    val count = 1 + ceil(((top-first-.0001f)/step - .5f).coerceAtLeast(0f)).toInt()
+    fun center(index: Int): Float {
+        require(index in 0 until count)
+        return if (index == 0) min(first,top)*.5f else first + (index-.5f)*step
     }
 }
 
@@ -135,6 +153,7 @@ internal object Geometry {
     init { System.loadLibrary("footsy") }
     external fun expand(xyz: FloatArray, faces: IntArray, paint: ByteArray, base: Int,
                         usage: IntArray, limit: Int, destination: ByteBuffer?): Int
+    external fun section(input: ByteBuffer, height: Float, lines: ByteBuffer): Int
 }
 
 internal class RawMesh {

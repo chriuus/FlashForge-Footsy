@@ -3,11 +3,48 @@ package org.footsy.app
 
 import android.test.InstrumentationTestCase
 import java.io.ByteArrayOutputStream
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 
 // Device tests use the installed SDK's platform runner and never access a printer.
 class MeshTest : InstrumentationTestCase() {
+    fun testOrcaSectionOfCube() {
+        val cube = RawMesh()
+        for (i in 0..7) cube.vertex((i and 1)*20f, (i shr 1 and 1)*20f,(i shr 2)*20f)
+        val faces = listOf(listOf(0,1,5,4),listOf(1,3,7,5),listOf(3,2,6,7),
+            listOf(2,0,4,6),listOf(4,5,7,6),listOf(0,2,3,1))
+        for ((i,face) in faces.withIndex()) {
+            val (a,b,c,d) = face
+            val paint = if (i==0) "0C" else ""
+            cube.face(a,b,c,paint)
+            cube.face(c,d,a,paint)
+        }
+        val mesh = cube.build(emptyList(),0f,0f,1,3,12)
+        val out = ByteBuffer.allocateDirect(8*32).order(ByteOrder.nativeOrder())
+        for (z in listOf(.1f,10f,19.9f,20f)) {
+            val n = Geometry.section(mesh.data,z,out)
+            assertEquals(if (z==20f) 4 else 8,n)
+            var perimeter = 0f
+            var painted = 0f
+            for (i in 0 until n) {
+                fun coord(j: Int) = out.getFloat(i*32+j*4)/64f
+                val length = kotlin.math.hypot(coord(0)-coord(4),coord(1)-coord(5))
+                perimeter += length
+                assertEquals(z,coord(2),1e-5f)
+                assertEquals(coord(3),coord(7))
+                if (out.getFloat(i*32+12)==3f) painted += length
+            }
+            assertEquals(80f,perimeter,.001f)
+            assertEquals(20f,painted,.001f)
+        }
+        assertEquals(0,Geometry.section(mesh.data,0f,out))
+        assertEquals(0,Geometry.section(mesh.data,21f,out))
+        assertEquals(-1,Geometry.section(mesh.data,5f,ByteBuffer.allocateDirect(32)))
+        assertEquals(-1,Geometry.section(mesh.data,Float.NaN,out))
+    }
+
     private fun decode(code: String, count: Int = 32, limit: Int = 100): Mesh {
         val mesh = RawMesh()
         mesh.vertex(0f,0f,0f)

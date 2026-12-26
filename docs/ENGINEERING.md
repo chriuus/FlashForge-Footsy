@@ -22,7 +22,7 @@ U1 describes its engine as Snapmaker Orca 2.2.4. Its gitlink points to `taylorma
 
 ## Regression record
 
-The public test suite builds synthetic archives in memory. The 13 JVM cases cover metadata, invalid references and ratios, archive boundaries, XML rejection, geometry transforms, layout, dependency counts, mesh cache keys and gradients. Four device tests exercise the NDK decoder, child ordering, triangle areas, invalid data and two instanced plates. These passed on both an isolated API 35 x86-64 emulator and ARM64 hardware.
+The public test suite builds synthetic archives in memory. The 15 JVM cases cover metadata, invalid references and ratios, archive boundaries, XML rejection, geometry transforms, layout, dependency counts, gradients, mesh cache keys, orbit direction and layer centers. Five device tests exercise the NDK decoder, child ordering, triangle areas, invalid data, cube sections and two instanced plates. These passed on an API 35 x86-64 emulator and ARM64 hardware. A sixth device test is the optional benchmark.
 
 ### 0.2.1 rotation fix
 

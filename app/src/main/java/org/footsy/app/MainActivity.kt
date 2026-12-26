@@ -261,14 +261,39 @@ class MainActivity : Activity() {
         val modes = row()
         val orbit = modes.control("3D view")
         val move = modes.control("Move")
+        val section = modes.control("Section")
         val reset = modes.control("Reset")
         val actions = row()
         val colors = actions.control("Filaments")
         val tower = actions.control("Tower")
+        val prevLayer = actions.control("− 1")
+        val nextLayer = actions.control("+ 1")
+        prevLayer.contentDescription = "Previous section"
+        nextLayer.contentDescription = "Next section"
         val next = if (p.plates.size > 1) actions.control("Next plate") else null
         val note = TextView(this).apply { textSize = 12f; setTextColor(soft); setPadding(dp(2),dp(8),0,0) }
         panel.addView(note)
+        var planes: SectionPlanes? = null
+        var updating = false
+        view.onSectionResult { count ->
+            if (planes != null) {
+                status.setText(when {
+                    count < 0 -> R.string.section_limit
+                    count == 0 -> R.string.section_empty
+                    else -> R.string.section_hint
+                })
+            }
+        }
         fun setHeight(progress: Int) {
+            if (updating) return
+            planes?.let { grid ->
+                val z = grid.center(progress)
+                height.text = getString(R.string.section_height,progress+1,grid.count,z)
+                prevLayer.isEnabled = progress > 0
+                nextLayer.isEnabled = progress < grid.count-1
+                view.sectionAt(z)
+                return
+            }
             view.clip(progress)
             height.text = if (progress==100) "Full height   •   Slide to cut away the surface"
             else "Geometry cutaway   •   %.1f mm".format(view.plate.objects.maxOf { it.initial.height }*progress/100)
@@ -288,27 +313,53 @@ class MainActivity : Activity() {
             status.text = listOfNotNull(if (view.moving) "Drag a model or amber tower • pinch to zoom"
                 else "Drag to orbit • pinch to zoom",warn).joinToString("\n")
             status.setTextColor(if (warn==null) soft else Color.parseColor("#FFCE89"))
-            orbit.active(!view.moving); move.active(view.moving); reset.active(false)
+            val inspecting = planes != null
+            orbit.active(!view.moving && !inspecting); move.active(view.moving); reset.active(false)
+            section.active(inspecting)
+            for (step in listOf(prevLayer,nextLayer)) {
+                step.visibility = if (inspecting) View.VISIBLE else View.GONE
+                step.active(false)
+            }
             colors.active(false); next?.active(false)
-            tower.visibility = if (plate.tower==null) View.GONE else View.VISIBLE
+            tower.visibility = if (plate.tower==null || inspecting) View.GONE else View.VISIBLE
             tower.active(plate.showTower)
             tower.setText(if (plate.showTower) R.string.tower_on else R.string.bin_mode)
             note.setText(when {
+                inspecting -> R.string.note_section
                 plate.tower == null -> R.string.note_no_tower
                 plate.showTower -> R.string.note_tower
                 else -> R.string.note_bin
             })
             setHeight(slider.progress)
         }
-        orbit.setOnClickListener { view.switch(view.plate,false); refresh() }
-        move.setOnClickListener { view.switch(view.plate,true); refresh() }
-        reset.setOnClickListener { view.plate.reset(); slider.progress=100; view.switch(view.plate,view.moving); refresh() }
+        fun mode(plate: Plate, moving: Boolean, inspecting: Boolean, resetHeight: Boolean = false) {
+            val old = slider.progress
+            val wasSection = planes != null
+            updating = true
+            view.switch(plate,moving)
+            planes = if (inspecting) SectionPlanes(p.layout,plate.objects.maxOf { it.initial.height }) else null
+            slider.max = planes?.let { it.count-1 } ?: 100
+            slider.progress = when {
+                inspecting -> slider.max/2
+                resetHeight || wasSection -> 100
+                else -> old
+            }
+            updating = false
+            refresh()
+        }
+        orbit.setOnClickListener { mode(view.plate,false,false) }
+        move.setOnClickListener { mode(view.plate,true,false) }
+        section.setOnClickListener { mode(view.plate,false,true) }
+        prevLayer.setOnClickListener { slider.incrementProgressBy(-1) }
+        nextLayer.setOnClickListener { slider.incrementProgressBy(1) }
+        reset.setOnClickListener {
+            if (planes==null) view.plate.reset()
+            mode(view.plate,view.moving,planes!=null,true)
+        }
         colors.setOnClickListener { closePlate() }
         tower.setOnClickListener { view.plate.showTower = !view.plate.showTower; refresh() }
         next?.setOnClickListener {
-            view.switch(p.plates[(p.plates.indexOf(view.plate)+1)%p.plates.size],view.moving)
-            slider.progress=100
-            refresh()
+            mode(p.plates[(p.plates.indexOf(view.plate)+1)%p.plates.size],view.moving,planes!=null,true)
         }
         refresh()
         setContentView(panel)

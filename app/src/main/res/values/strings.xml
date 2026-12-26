@@ -3,6 +3,11 @@
     <string name="open_file">Open a 3MF file</string>
     <string name="opening_project">Opening model and colors…</string>
     <string name="preparing_preview">Drawing the plate…</string>
+    <string name="section_hint">Drag to pan • pinch to zoom\nSlide or step to inspect a different height.</string>
+    <string name="section_limit">This cross-section exceeds the preview limit. Choose another height.</string>
+    <string name="section_empty">No visible mesh intersects this height.</string>
+    <string name="section_height">Section %1$d of %2$d • Z %3$.3f mm</string>
+    <string name="note_section">Surface intersections at nominal layer heights. No extrusion paths, supports or tower.</string>
     <string name="view_plate">View plate in 3D</string>
     <string name="plate_title">Plate %1$d    ·    Creator 5</string>
     <string name="plate_summary">Mesh slots %1$s    •    Mixes %2$d</string>
