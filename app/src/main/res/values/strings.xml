@@ -1,6 +1,8 @@
 <resources>
     <string name="app_name">FlashForge Footsy</string>
     <string name="open_file">Open a 3MF file</string>
+    <string name="opening_project">Opening model and colors…</string>
+    <string name="preparing_preview">Drawing the plate…</string>
     <string name="view_plate">View plate in 3D</string>
     <string name="plate_title">Plate %1$d    ·    Creator 5</string>
     <string name="plate_summary">Mesh slots %1$s    •    Mixes %2$d</string>

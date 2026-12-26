@@ -12,7 +12,7 @@ U1 describes its engine as Snapmaker Orca 2.2.4. Its gitlink points to `taylorma
 
 ## Milestones and exit criteria
 
-1. **Inspector and geometry preview — built.** The initial inspector was tried on a phone. The 0.2 preview was verified in an Android emulator. Repeat preview tests on ARM64 before publishing a supported device list.
+1. **Inspector and geometry preview — built.** Verified in an Android emulator and on ARM64 hardware. The device test covers native decoding and offscreen rendering. Interactive feedback is still needed on each target device.
 2. **Engine feasibility — pending.** See the [native engine investigation](ENGINE.md). Build a minimal offline slicing core from reviewed source and compare converted fixtures with desktop OrcaSlicer 2.5.4. Preserve upstream history and notices for any code adopted.
 3. **Conversion.** Port the tested desktop rules module by module. Resolve per-plate paint, object, support, feature, modifier and component dependencies. Keep logical IDs, virtual recipes, physical definitions and tool lanes distinct. Ignore genuinely unused physical rows. Preserve IDs through remapping, ratios, gradient ranges, curves, per-part behavior and mixed sublayers. Reject over-capacity jobs, unsupported mixes and incompatible polymers explicitly. No silent color substitution.
 4. **Profiles.** Preserve compatible author process settings, transforms, instances, assembly structure and all plates. Replace hardware limits, printable masks, temperatures, nozzle mappings and machine G-code from a trusted resolved target including intentionally empty values. Require label and exclude objects, no arc fitting, the embedded configuration block and Moonraker-compatible reporting. Verify the standard four-tool preset against desktop output. Pro requires its own verified hardware and chamber profile.
@@ -22,7 +22,13 @@ U1 describes its engine as Snapmaker Orca 2.2.4. Its gitlink points to `taylorma
 
 ## Regression record
 
-The public test suite builds synthetic archives in memory. The 12 JVM cases cover metadata, invalid references and ratios, archive boundaries, XML rejection, geometry transforms, layout, dependency counts and gradients. Four device tests exercise the NDK decoder, child ordering, triangle areas, invalid data and two instanced plates. All passed on the development host and an isolated API 35 x86-64 emulator respectively. The ARM64 library compiled but has not been device-tested.
+The public test suite builds synthetic archives in memory. The 13 JVM cases cover metadata, invalid references and ratios, archive boundaries, XML rejection, geometry transforms, layout, dependency counts, mesh cache keys and gradients. Four device tests exercise the NDK decoder, child ordering, triangle areas, invalid data and two instanced plates. These passed on both an isolated API 35 x86-64 emulator and ARM64 hardware.
+
+### 0.2.1 rotation fix
+
+The original renderer looked up the GPU buffer using a Kotlin data class whose hash included a direct ByteBuffer. Each lookup scanned all remaining vertex bytes. Meshes now have reference identity, and the cache uses IdentityHashMap. Rotation trigonometry is evaluated once per frame, the bed and tower reuse staging storage, and paint decoding avoids per-digit synchronized writes. No preview triangles are dropped while dragging.
+
+The optional RenderBench device test reads only an explicitly staged `orbit-benchmark.3mf` in the debug app's private cache. Omit the file to skip the workload. Remove the test copy afterward. The test times import, a single buffer hash as a baseline, repeated identity lookups and 21 warmed full-mesh views on a 1080 × 1440 EGL surface with GPU completion waits. It excludes the Android compositor, user input, and auxiliary tower. Report actual gesture performance separately. Keep private inputs and identifying measurements out of public commits.
 
 Build both APKs using `gradlew.bat --offline assembleDebug assembleDebugAndroidTest`. Install the debug and test APKs on a dedicated emulator and run `adb -s <emulator-id> shell am instrument -w org.footsy.app.test/android.test.InstrumentationTestRunner`. Device tests do not require models or network access.
 

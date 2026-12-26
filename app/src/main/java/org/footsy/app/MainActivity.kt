@@ -22,6 +22,23 @@ class MainActivity : Activity() {
     private var viewport: PlateView? = null
     private var unregisterBack: (() -> Unit)? = null
     private fun dp(n: Int) = (n * resources.displayMetrics.density).roundToInt()
+    private fun loading(message: Int) = LinearLayout(this).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER
+        accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+        setPadding(dp(16),dp(16),dp(16),dp(16))
+        background = shape(Color.parseColor("#20373F"), 16)
+        addView(ProgressBar(context).apply {
+            isIndeterminate = true
+            indeterminateTintList = android.content.res.ColorStateList.valueOf(mint)
+        }, dp(32), dp(32))
+        addView(TextView(context).apply {
+            setPadding(dp(14),0,0,0)
+            setText(message)
+            setTextColor(Color.WHITE)
+            textSize = 16f
+        })
+    }
     private fun shape(color: Int, radius: Int) = GradientDrawable().apply {
         setColor(color)
         cornerRadius = dp(radius).toFloat()
@@ -101,7 +118,8 @@ class MainActivity : Activity() {
         open.isEnabled = false
         displayed = null
         body.removeAllViews()
-        body.label("Reading geometry and painted surfaces…")
+        body.addView(loading(R.string.opening_project))
+        inspector.scrollTo(0,0)
         worker.execute {
             val result = try {
                 contentResolver.openInputStream(uri)?.use { ProjectReader.inspect(it, cacheDir) }
@@ -229,7 +247,12 @@ class MainActivity : Activity() {
         }
         viewport = view
         if (index != 0) view.switch(p.plates[index],false)
-        panel.addView(view,LinearLayout.LayoutParams(-1,0,1f))
+        val stage = FrameLayout(this)
+        val busy = loading(R.string.preparing_preview)
+        view.whenReady { stage.removeView(busy) }
+        stage.addView(view,-1,-1)
+        stage.addView(busy,FrameLayout.LayoutParams(-2,-2,Gravity.CENTER))
+        panel.addView(stage,LinearLayout.LayoutParams(-1,0,1f))
         panel.addView(status)
         val height = TextView(this).apply { textSize = 13f; setTextColor(soft) }
         panel.addView(height)

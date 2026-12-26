@@ -2,7 +2,6 @@ package org.footsy.app
 
 import com.google.gson.stream.JsonReader
 import com.google.gson.stream.JsonToken
-import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlin.math.*
@@ -51,8 +50,9 @@ data class Bounds(val l: Float, val b: Float, val r: Float, val t: Float, val he
     fun overlaps(o: Bounds) = l < o.r && r > o.l && b < o.t && t > o.b
 }
 
-data class Mesh(val data: ByteBuffer, val bounds: Bounds, val colors: Set<Int>, val sourceFaces: Int,
-                val floor: Float = 0f)
+// GPU cache keys must never hash or compare the contents of the vertex buffer.
+class Mesh(val data: ByteBuffer, val bounds: Bounds, val colors: Set<Int>, val sourceFaces: Int,
+           val floor: Float = 0f)
 
 // Approximate saved curve knots linearly for display. Preserve tangents for slicing.
 internal fun Gradient.weights(): DoubleArray {
@@ -140,7 +140,8 @@ internal object Geometry {
 internal class RawMesh {
     private var vertices = FloatArray(96)
     private var faces = IntArray(128)
-    private val paint = ByteArrayOutputStream()
+    private var paint = ByteArray(128)
+    private var written = 0
     private var nv = 0
     val vertexCount get() = nv/3
     private var nf = 0
@@ -150,8 +151,9 @@ internal class RawMesh {
     }
     fun face(a: Int, b: Int, c: Int, code: String) {
         if (nf == faces.size) faces = faces.copyOf(nf*2)
-        for (digit in code) paint.write(digit.digitToInt(16))
-        faces[nf++] = a; faces[nf++] = b; faces[nf++] = c; faces[nf++] = paint.size()
+        if (written + code.length > paint.size) paint = paint.copyOf(max(written + code.length, paint.size*2))
+        for (digit in code) paint[written++] = digit.digitToInt(16).toByte()
+        faces[nf++] = a; faces[nf++] = b; faces[nf++] = c; faces[nf++] = written
     }
     fun build(chain: List<Transform>, x: Float, y: Float, base: Int, count: Int, budget: Int): Mesh {
         require(nv > 0 && nf > 0)
@@ -167,7 +169,7 @@ internal class RawMesh {
         }
         val used = IntArray(count+1)
         val ids = faces.copyOf(nf)
-        val codes = paint.toByteArray()
+        val codes = paint.copyOf(written)
         val n = Geometry.expand(xyz,ids,codes,base,used,budget,null)
         require(n in 1..budget)
         val data = ByteBuffer.allocateDirect(n*24).order(ByteOrder.nativeOrder())

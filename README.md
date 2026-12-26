@@ -4,7 +4,7 @@ FlashForge Footsy is an independent Android app for inspecting the colors in Bam
 
 ## What works today
 
-**0.2.0-dev** adds an interactive painted mesh preview and a temporary plate layout editor. Select a local 3MF up to 128 MiB. Footsy opens supported geometry on a 256 mm Creator 5 bed. The filament inspector shows physical definitions, fixed mixes, gradient direction, per-part flags and mixed sublayer status. The app works offline and requests no Android permissions.
+**0.2.1-dev** adds a loading spinner and faster full-detail rotation for dense painted meshes. Select a local 3MF up to 128 MiB. Footsy opens supported geometry in a temporary layout editor on a 256 mm Creator 5 bed. The filament inspector shows physical definitions, fixed mixes, gradient direction, per-part flags and mixed sublayer status. The app works offline and requests no Android permissions.
 
 The plate lists source slots referenced by the visible mesh, including recipe dependencies. Filaments lists all definitions, including unused colors. Support and feature assignments can require other spools. No slicing, printer connection or project export is implemented. Changes are temporary and the original file stays untouched.
 

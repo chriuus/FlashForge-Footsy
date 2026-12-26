@@ -17,16 +17,16 @@ private const val VERTEX = """#version 300 es
 layout(location=0) in vec4 vertex;
 uniform vec3 delta;
 uniform vec2 viewScale;
-uniform vec2 angle;
+uniform vec4 rotation;
 out vec3 world;
 flat out int slot;
 void main(){
     world = vertex.xyz/64.0 + delta;
     slot = int(vertex.w);
     vec3 p = world-vec3(128.,128.,0.);
-    float c=cos(angle.x), s=sin(angle.x);
+    float c=rotation.x, s=rotation.y;
     vec2 xy=mat2(c,s,-s,c)*p.xy;
-    float a=cos(angle.y), b=sin(angle.y);
+    float a=rotation.z, b=rotation.w;
     gl_Position = vec4(viewScale*vec2(xy.x,a*xy.y+b*p.z), (b*xy.y-a*p.z)/1024.,1.);
 }
 """
@@ -58,14 +58,16 @@ void main(){
 }
 """
 
-private data class Piece(val mesh: Mesh?,val dx: Float,val dy: Float,val tower: Bounds?)
-private data class Frame(val parts: List<Piece>,val yaw: Float,val tilt: Float,val zoom: Float,val cut: Float)
+internal data class Piece(val mesh: Mesh?,val dx: Float,val dy: Float,val tower: Bounds?)
+internal data class Frame(val parts: List<Piece>,val yaw: Float,val tilt: Float,val zoom: Float,val cut: Float)
 
-private class BedRenderer(val project: Project) : GLSurfaceView.Renderer {
+internal class BedRenderer(val project: Project) : GLSurfaceView.Renderer {
     @Volatile var frame = Frame(emptyList(),0f,0f,1f,512f)
     private var program = 0
     private var simple = 0
-    private val buffers = mutableMapOf<Mesh,Int>()
+    private val buffers = java.util.IdentityHashMap<Mesh,Int>()
+    private val boxVertices = ByteBuffer.allocateDirect(36*8).order(ByteOrder.nativeOrder())
+    @Volatile var firstDraw: (() -> Unit)? = null
     private var w = 1
     private var h = 1
     private fun shader(type: Int, text: String): Int {
@@ -129,7 +131,8 @@ private class BedRenderer(val project: Project) : GLSurfaceView.Renderer {
         glDrawArrays(GL_TRIANGLES,0,vertices)
     }
     private fun box(b: Bounds, tag: Int) {
-        val v = ByteBuffer.allocateDirect(36*8).order(ByteOrder.nativeOrder())
+        val v = boxVertices
+        v.clear()
         fun point(i: Int) {
             val x = if ((i and 1)==0) b.l else b.r
             val y = if ((i and 2)==0) b.b else b.t
@@ -153,7 +156,7 @@ private class BedRenderer(val project: Project) : GLSurfaceView.Renderer {
         glClear(GL_COLOR_BUFFER_BIT or GL_DEPTH_BUFFER_BIT)
         val span = min(w,h)*f.zoom/150f
         glUniform2f(uniform("viewScale"),span/w,span/h)
-        glUniform2f(uniform("angle"),f.yaw,f.tilt)
+        glUniform4f(uniform("rotation"),cos(f.yaw),sin(f.yaw),cos(f.tilt),sin(f.tilt))
         glUniform1f(uniform("cutoff"),f.cut)
         box(Bounds(0f,0f,256f,256f,-.2f),-1)
         val height = f.parts.maxOfOrNull { it.mesh?.bounds?.height ?: 0f } ?: 0f
@@ -171,12 +174,19 @@ private class BedRenderer(val project: Project) : GLSurfaceView.Renderer {
                 draw(mesh.data.capacity()/8,piece.dx,piece.dy)
             } else piece.tower?.let { box(it,0) }
         }
+        if (f.parts.isNotEmpty()) firstDraw?.let {
+            firstDraw = null
+            it()
+        }
     }
 }
 
 @SuppressLint("ViewConstructor")
 class PlateView(context: Context, project: Project, private val change: (String) -> Unit) : GLSurfaceView(context) {
     private val renderer = BedRenderer(project)
+    fun whenReady(action: () -> Unit) {
+        renderer.firstDraw = { post { action() } }
+    }
     private var yaw = -.35f
     private var tilt = .65f
     private var zoom = .85f

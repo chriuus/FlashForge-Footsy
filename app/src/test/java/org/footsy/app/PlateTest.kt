@@ -16,6 +16,15 @@ class PlateTest {
     private fun towerAt(x: Float, y: Float) =
         estimateTower(Layout(towerX=listOf(x), towerY=listOf(y)),1,listOf(model))
 
+    @Test fun meshCacheKeysAreIndependentOfBufferContents() {
+        val data = ByteBuffer.allocateDirect(24)
+        val mesh = Mesh(data,bounds,setOf(1),1)
+        val cache = hashMapOf(mesh to 7)
+        assertNotEquals(mesh,Mesh(data.duplicate(),bounds,setOf(1),1))
+        data.putShort(123)
+        assertEquals(7,cache[mesh])
+    }
+
     @Test fun towerPreservesOrRelocates() {
         assertEquals(120f,towerAt(120f,10f).bounds.l)
         for (x in listOf(25f, 101f, 300f)) {
