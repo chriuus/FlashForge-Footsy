@@ -33,7 +33,7 @@ internal class SlicePanel(private val host: MainActivity, private val project: P
     }
 
     private fun current(input: SliceJobs.Input?) = input != null && input.export === export &&
-        input.plate == option.plate && input.choice == option.choice
+        input.plate == option.plate && input.choice == option.choice && input.fits(project)
 
     fun refresh() {
         val state = SliceJobs.state
@@ -64,14 +64,14 @@ internal class SlicePanel(private val host: MainActivity, private val project: P
         }
         if (mine) when (state) {
             is SliceJobs.Done -> {
-                report(state.report, SliceJobs.input!!)
+                report(state.report, SliceJobs.input!!, state.check)
                 if (state.paths != null) action(R.string.view_layers, true) { host.showLayers() }
             }
             is SliceJobs.Failed -> with(host) { label("Couldn’t slice this plate. " + state.message, 14, amber) }
             SliceJobs.Canceled -> with(host) { label("Slicing canceled. Nothing was saved.", 14) }
             else -> Unit
         } else if (state is SliceJobs.Done && SliceJobs.input?.export === export)
-            with(host) { label("The plate or tools changed since the last slice. Slice again to update it.", 14, amber) }
+            with(host) { label("The plate, layout or tools changed since the last slice. Slice again to update it.", 14, amber) }
         action(R.string.slice_plate, !(mine && state is SliceJobs.Done && state.paths != null)) {
             if (option.plate == null && project.plates.size > 1)
                 AlertDialog.Builder(context).setTitle("Slice which plate?")
@@ -104,7 +104,7 @@ internal class SlicePanel(private val host: MainActivity, private val project: P
         }, LayoutParams(-1, host.dp(52)).apply { setMargins(0, host.dp(8), 0, host.dp(8)) })
     }
 
-    private fun report(r: SliceReport, input: SliceJobs.Input) = with(host) {
+    private fun report(r: SliceReport, input: SliceJobs.Input, check: GcodeCheck.Result) = with(host) {
         label("Sliced plate ${input.number}", 18, Color.WHITE, true)
         label("${r.time}  ·  ${r.layers} layers  ·  %.1f g".format(r.grams), 17, mint, true)
         for (use in r.uses) addView(LinearLayout(context).apply {
@@ -121,6 +121,11 @@ internal class SlicePanel(private val host: MainActivity, private val project: P
                 input.choice.mixed.size.let { if (it > 0) ", $it of them mixed" else "" }, 14)
         if (r.toolCommands > 0) label("${r.toolCommands} tool selections" +
             (r.firstRow?.let { "  ·  model starts with Tool $it" } ?: ""), 14)
+        if (check.passed) label("Safety check passed  ·  known commands only, inside the build area, safe heat and speed", 14, mint)
+        else {
+            label("Safety check failed. Don’t print this slice.", 16, amber, true)
+            for (p in check.problems) label(p, 14, amber)
+        }
         if (r.outside) label("Some paths leave the build area. Don’t print this slice.", 14, amber)
         if (r.collision) label("Orca found paths that collide. Don’t print this slice.", 14, amber)
         for (w in r.warnings) label(w, 14, amber)

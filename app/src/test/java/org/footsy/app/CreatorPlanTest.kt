@@ -107,6 +107,20 @@ class CreatorPlanTest {
         }
     }
 
+    @Test fun unsafeAuthorChoicesAreReplaced() {
+        val plan = CreatorPlan(Project(solids(1),false),setOf(1))
+        for (key in listOf("layer_height","initial_layer_print_height")) {
+            assertEquals("0.08",ProcessRules.value(key,"0.05",plan))
+            assertEquals("0.12",ProcessRules.value(key,"0.12",plan))
+        }
+        assertNull(ProcessRules.value("print_sequence","by object",plan))
+        val notes = mutableSetOf<String>()
+        val result = plan.configure(target,JsonParser.parseString("""{"layer_height":"0.06","print_sequence":"by object"}""").asJsonObject,notes)
+        assertEquals("0.08",result["layer_height"].asString)
+        assertFalse(result.toString().contains("by object"))
+        assertTrue(notes.any { it.startsWith("Raised the layer height") } && notes.any { it.startsWith("Prints all models layer by layer") })
+    }
+
     @Test fun sharedToolsMergePaintRecipesAndReferences() {
         val p = Project(listOf("#FF0000","#EE0000","#00FF00","#0000FF","#FFFFFF","#0000EE").mapIndexed { i, hex ->
             ColorRow(i+1,hex,"PLA",null) } +

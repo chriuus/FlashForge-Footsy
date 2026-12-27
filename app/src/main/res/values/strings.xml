@@ -47,4 +47,11 @@
     <string name="layers_failed">Couldn’t open the layer preview. The slice itself is unchanged. Slice again to rebuild it.</string>
     <string name="look_printed">As printed</string>
     <string name="look_original">Original</string>
+    <string name="matching_colors">Matching colors for the models that print…</string>
+    <string name="print_on">Print</string>
+    <string name="print_off">Don’t print</string>
+    <string name="select_all">Select all</string>
+    <string name="select_none">Clear</string>
+    <string name="note_layout">256 mm bed • Tower and colors are estimates.\nYour layout is used for copies and slices. Supports are not shown.</string>
+    <string name="note_layout_no_tower">256 mm bed • Preview colors are approximate.\nYour layout is used for copies and slices. Supports are not shown.</string>
 </resources>

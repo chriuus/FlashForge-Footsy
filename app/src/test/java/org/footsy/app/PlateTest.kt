@@ -92,6 +92,55 @@ class PlateTest {
         assertEquals(tower.initial,tower.bounds)
     }
 
+    private fun block(l: Float, b: Float, color: Int, on: Boolean = true) = Bounds(l,b,l+20,b+20,10f).let {
+        Placement(listOf(Mesh(ByteBuffer.allocate(0),it,setOf(color),1)),it,false,null,on) }
+
+    @Test fun groupKeepsItsShapeAndEditsCanBeUndone() {
+        val a = block(10f,10f,1); val b = block(60f,40f,2); val c = block(200f,200f,3)
+        val plate = Plate(1,listOf(a,b,c),null)
+        val start = plate.arrangement()
+        fun drag(items: Set<Placement>, x: Float, y: Float) { val from = plate.arrangement(); plate.drag(items,from,x,y); plate.record(from) }
+        drag(setOf(a,b),-50f,30f) // The left model reaches the edge, so both stop there.
+        assertEquals(listOf(0f,50f,200f),plate.objects.map { it.bounds.l })
+        assertEquals(listOf(40f,70f,200f),plate.objects.map { it.bounds.b })
+        plate.edit { b.on = false }
+        assertEquals(setOf(1,3),plate.colors)
+        plate.edit { } // Nothing changed, so there is nothing to undo.
+        drag(setOf(c),500f,0f)
+        assertEquals(236f,c.bounds.l)
+        plate.undo(); plate.undo()
+        assertTrue(b.on && plate.canRedo)
+        assertEquals(200f,c.bounds.l)
+        plate.undo()
+        assertEquals(start,plate.arrangement())
+        assertFalse(plate.canUndo)
+        repeat(3) { plate.redo() }
+        assertTrue(!b.on && c.bounds.l == 236f && !plate.canRedo)
+        plate.reset()
+        assertEquals(start,plate.arrangement())
+        plate.undo()
+        assertFalse(b.on)
+        plate.edit { b.on = true }
+        assertFalse(plate.canRedo) // A new edit drops the old future.
+    }
+
+    @Test fun modelsThatAreOffDoNotCount() {
+        val a = block(10f,10f,1); val off = block(15f,15f,2,false)
+        val plate = Plate(1,listOf(a,off),null)
+        assertNull(plate.warning())
+        assertEquals(setOf(1),plate.colors)
+        plate.edit { off.on = true }
+        assertNotNull(plate.warning())
+        plate.reset()
+        assertFalse(off.on)
+        plate.edit { a.on = false }
+        assertEquals("Everything on this plate is turned off",plate.warning())
+        val copy = plate.frozen()
+        assertEquals(plate.arrangement(),copy.arrangement())
+        plate.undo()
+        assertNotEquals(plate.arrangement(),copy.arrangement())
+    }
+
     @Test fun meshDependenciesExcludeUnusedAndVirtual() {
         val project = Project((1..4).map {
             ColorRow(it,"#000000","PLA",if (it==4) Recipe(listOf(2,3),listOf(0.4,0.6),null) else null)

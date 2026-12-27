@@ -78,6 +78,12 @@ class SliceTest : InstrumentationTestCase() {
             check(SystemClock.uptimeMillis() < end) { "Timed out" }
             SystemClock.sleep(50)
         }
+        // Every slice in every test has to pass the safety check.
+        (SliceJobs.state as? SliceJobs.Done)?.let {
+            // A refused file is kept for a closer look, next to the staged model.
+            if (!it.check.passed) it.gcode.copyTo(java.io.File(context.cacheDir, "slice-fixture-refused.gcode"), true)
+            assertTrue(it.check.problems.toString(), it.check.passed)
+        }
         return SliceJobs.state!!
     }
 
@@ -149,7 +155,7 @@ class SliceTest : InstrumentationTestCase() {
 
     fun testCancelThenSliceAgain() {
         if (!SliceEngine.available(context)) return
-        // Fine layers keep the job alive long enough to interrupt it.
+        // Fine layers keep the job alive long enough to interrupt it. The file asks for less than the printer allows.
         withProject(4, 38, "0.05") { project, export ->
             start(project, export, 1, 2, 3, 4)
             val end = SystemClock.uptimeMillis() + 30000
@@ -161,7 +167,7 @@ class SliceTest : InstrumentationTestCase() {
             android.util.Log.i("FootsyTest", "cancel ms=" + (SystemClock.uptimeMillis() - before))
             assertTrue(SliceJobs.root(context).list().orEmpty().isEmpty())
             val began = SystemClock.uptimeMillis()
-            assertTrue(slice(project, export, 1, 2, 3, 4).layers > 700)
+            assertTrue(slice(project, export, 1, 2, 3, 4).layers in 460..480)
             android.util.Log.i("FootsyTest", "full slice ms=" + (SystemClock.uptimeMillis() - began))
         }
     }
@@ -179,7 +185,37 @@ class SliceTest : InstrumentationTestCase() {
             android.os.Process.killProcess(slicer.pid)
             assertTrue(await(6) is SliceJobs.Failed)
             assertTrue(SliceJobs.root(context).list().orEmpty().isEmpty())
-            assertTrue(slice(project, export, 1, 2, 3, 4).layers > 700)
+            assertTrue(slice(project, export, 1, 2, 3, 4).layers in 460..480)
+        }
+    }
+
+    fun testEditedLayoutReachesTheSlicedFile() {
+        if (!SliceEngine.available(context)) return
+        withProject(3, 12) { project, export ->
+            val plate = project.plates.single()
+            plate.edit { plate.objects[0].move(-20f, 60f); plate.objects[1].on = false }
+            assertEquals(3, export.slots.size)
+            val next = export.rematch(project.frozen(), setOf(1))
+            instrumentation.runOnMainSync { export.apply(next, project) { mapOf(3 to it.slots[0].hex) } }
+            assertEquals(listOf(1, 3), export.slots.map { it.id })
+            assertEquals(3, export.choice!!.blends.getValue(1).tool)
+            instrumentation.runOnMainSync { begin(project, export, export.choice!!) }
+            // An edit during the job does not reach it and makes the result outdated.
+            instrumentation.runOnMainSync { assertTrue(SliceJobs.input!!.fits(project)); plate.undo(); assertFalse(SliceJobs.input!!.fits(project)) }
+            val state = await()
+            assertTrue(state.toString(), state is SliceJobs.Done)
+            assertEquals(export.choice!!.used.map { it - 1 }.toSet(), (state as SliceJobs.Done).report.tools)
+            val paths = LayerPaths.open(state.paths!!)
+            for (layer in listOf(1, 20, 40)) {
+                val data = paths.records(layer)
+                fun at(i: Int) = (data.getShort(i).toInt() and 65535) / 256f
+                val walls = (0 until paths.count(layer)).map { it * LayerPaths.RECORD }.filter { data.get(it + 15).toInt() in 1..2 }
+                fun seen(x: ClosedFloatingPointRange<Float>, y: ClosedFloatingPointRange<Float>) = walls.count { at(it) in x && at(it + 2) in y }
+                assertTrue("moved", seen(79f..93f, 159f..173f) > 0)
+                assertTrue("kept", seen(179f..185f, 99f..113f) > 0)
+                assertEquals("old place", 0, seen(99f..113f, 99f..113f))
+                assertEquals("off", 0, seen(139f..147f, 99f..113f))
+            }
         }
     }
 

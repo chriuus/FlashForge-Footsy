@@ -14,12 +14,18 @@ import kotlin.concurrent.thread
  */
 internal object SliceJobs {
     data class Input(val export: CreatorExport, val project: Project, val plate: Int?, val number: Int,
-                     val choice: ToolChoice)
+                     val choice: ToolChoice) {
+        /** The layout when the job began. Later edits do not reach it. */
+        val work = project.frozen()
+        /** The same models in the same places as now. */
+        fun fits(now: Project) = now.plates.zip(work.plates).all { (a, b) ->
+            (plate != null && a.number != plate) || a.arrangement() == b.arrangement() }
+    }
 
     sealed interface State
     data class Working(val percent: Int, val text: String) : State
     /** [paths] is missing when the engine could not write a layer preview. */
-    data class Done(val report: SliceReport, val gcode: File, val paths: File?) : State
+    data class Done(val report: SliceReport, val gcode: File, val paths: File?, val check: GcodeCheck.Result) : State
     data class Failed(val message: String) : State
     object Canceled : State
 
@@ -29,6 +35,11 @@ internal object SliceJobs {
         var link: ServiceConnection? = null
         var service: Messenger? = null
         var canceling = false
+        fun release() {
+            link?.let { runCatching { app.unbindService(it) } }
+            link = null
+            service = null
+        }
     }
 
     @Volatile private var job: Job? = null
@@ -53,7 +64,7 @@ internal object SliceJobs {
             val prepared = runCatching {
                 check(current.directory.mkdirs())
                 check(current.directory.usableSpace > HEADROOM) { "Free at least 1 GB of storage before slicing." }
-                val result = input.export.convert(app, input.project, input.choice, input.plate, current.directory)
+                val result = input.export.convert(app, input.work, input.choice, input.plate, current.directory)
                 check(result.file.renameTo(File(current.directory, "project.3mf")))
                 result
             }
@@ -70,7 +81,7 @@ internal object SliceJobs {
         val replies = Messenger(Handler(Looper.getMainLooper()) { m -> receive(current, m); true })
         val link = object : ServiceConnection {
             override fun onServiceConnected(name: ComponentName?, binder: IBinder?) {
-                if (job !== current) return
+                if (job !== current || current.link !== this) return
                 current.service = Messenger(binder)
                 val request = Message.obtain(null, SliceService.START).apply {
                     replyTo = replies
@@ -79,13 +90,13 @@ internal object SliceJobs {
                         // A single-plate copy is always plate 1 inside its own file.
                         putInt("plate", if (current.input.plate == null) current.input.number else 1)
                         putInt("rows", project.rows)
-                        putInt("instances", current.input.project.plates
-                            .single { it.number == current.input.number }.objects.size)
+                        putInt("instances", current.input.work.plates
+                            .single { it.number == current.input.number }.printing.size)
                     }
                 }
                 try { current.service!!.send(request) } catch (_: RemoteException) { lost(current) }
             }
-            override fun onServiceDisconnected(name: ComponentName?) = lost(current)
+            override fun onServiceDisconnected(name: ComponentName?) { if (current.link === this) lost(current) }
         }
         current.link = link
         if (!current.app.bindService(Intent(current.app, SliceService::class.java), link,
@@ -99,11 +110,27 @@ internal object SliceJobs {
             SliceService.PROGRESS -> if (!current.canceling) update(Working(m.arg1, text))
             SliceService.CANCELED -> finish(current, Canceled)
             SliceService.FAILED -> finish(current, if (current.canceling) Canceled else Failed(text.take(600)))
-            SliceService.DONE -> finish(current, runCatching {
+            SliceService.DONE -> verify(current, text)
+        }
+    }
+
+    /** Orca is finished, so its process can go. Every sliced file is checked before anyone sees it as done. */
+    private fun verify(current: Job, text: String) {
+        current.release()
+        update(Working(100, "Checking the sliced file"))
+        thread(name = "slice-check") {
+            val result = runCatching {
                 val gcode = File(current.directory, "plate.gcode")
                 check(gcode.length() in 1024L..MAX_OUTPUT) { "The sliced file is missing or too large." }
-                Done(SliceReport.parse(text), gcode, File(current.directory, "plate.paths").takeIf { it.isFile })
-            }.getOrElse { Failed(it.message ?: "The slice result could not be read.") })
+                val input = current.input
+                val tools = input.choice.used.map { it - 1 }.toSet()
+                val family = input.work.rows[input.choice.blends.keys.first() - 1].material
+                Done(SliceReport.parse(text), gcode, File(current.directory, "plate.paths").takeIf { it.isFile },
+                    GcodeCheck.run(gcode, tools, family, input.work.sublayers))
+            }.getOrElse { Failed(it.message ?: "The slice result could not be read.") }
+            Handler(Looper.getMainLooper()).post {
+                if (job === current) finish(current, if (current.canceling) Canceled else result)
+            }
         }
     }
 
@@ -114,7 +141,7 @@ internal object SliceJobs {
     }
 
     private fun finish(current: Job, result: State) {
-        current.link?.let { runCatching { current.app.unbindService(it) } }
+        current.release()
         if (result is Done) File(current.directory, "project.3mf").delete()
         else current.directory.deleteRecursively()
         // The result is in place before the job counts as finished.

@@ -113,6 +113,45 @@ class CreatorExportTest : InstrumentationTestCase() {
                 assertTrue(xml.contains("""key="filament_maps" value="1 2 3 4 4" """.trim()))
                 assertFalse(xml.contains("307.2"))
             }
+
+            // Drag one copy of a shared mesh and leave out a model. Both have to reach the file.
+            val second = project.plates[1]
+            second.edit { second.objects[0].move(5f,7f); second.objects[2].on = false }
+            val edited = index.on(project.frozen())
+            assertEquals(listOf(2,3,4),edited.plan(2).colors.map { it.id })
+            val one = CreatorArchive.rebuild(input,project,target,job,null,2)
+            assertTrue(one.notes.toString(),one.notes.any { it.startsWith("Left out 1 model ") } && one.notes.any { it.startsWith("Moved 1 model ") })
+            val left = ProjectReader.inspectFile(one.file).plates.single()
+            assertEquals(listOf(15f to 17f,10f to 10f),left.objects.map { it.initial.l to it.initial.b })
+            // Without that model four colors are left, so the whole project fits too.
+            val whole = ProjectReader.inspectFile(CreatorArchive.rebuild(input,project,target,job).file)
+            assertEquals(listOf(2,2),whole.plates.map { it.objects.size })
+            assertEquals(listOf(10f,10f,15f,10f),whole.plates.flatMap { it.objects }.map { it.initial.l })
+            ZipFile(one.file).use { zip ->
+                val xml = zip.getInputStream(zip.getEntry("Metadata/model_settings.config")).reader().readText()
+                assertEquals(2,xml.split("<model_instance>").size-1)
+                assertFalse(xml.contains("""<object id="3">"""))
+            }
+            second.edit { second.objects.forEach { it.on = false } }
+            assertTrue(runCatching { index.on(project.frozen()).plan(2) }.exceptionOrNull() is NothingToPrint)
+            assertEquals(1,index.on(project.frozen()).plan(1).selection!!.number)
+
+            // A model that the author already turned off opens as off and can be turned on.
+            val quiet = java.io.File(job,"quiet.3mf")
+            ZipFile(input).use { from -> ZipOutputStream(quiet.outputStream()).use { zip ->
+                for (part in from.entries()) {
+                    zip.putNextEntry(ZipEntry(part.name))
+                    zip.write(from.getInputStream(part).reader().readText()
+                        .replace("""<item objectid="3" ""","""<item objectid="3" printable="0" """).toByteArray())
+                    zip.closeEntry()
+                }
+            } }
+            val author = ProjectReader.inspectFile(quiet)
+            assertEquals(listOf(true,true,false),author.plates[1].objects.map { it.on })
+            assertEquals(4,ProjectReader.inspectFile(CreatorArchive.convert(quiet,target,job).file).plates.sumOf { it.objects.size })
+            author.plates[1].edit { author.plates[1].objects[2].on = true }
+            val shown = ZipFile(quiet).use { CreatorArchive.index(it,author) }
+            assertTrue(runCatching { shown.plan(null) }.exceptionOrNull() is ToolLimit)
         } finally {
             check(job.deleteRecursively())
         }

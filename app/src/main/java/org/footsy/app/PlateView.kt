@@ -54,6 +54,7 @@ uniform sampler2D palette;
 uniform float cutoff;
 uniform vec3 heights;
 uniform bool section;
+uniform bool off;
 out vec4 pixel;
 void main(){
     if(slot == -1){
@@ -74,6 +75,11 @@ void main(){
         light=.61+.44*max(0.,dot(n,normalize(vec3(-.4,-.6,1.))));
     }
     if(world.z>cutoff) discard;
+    if(off) {
+        if(mod(gl_FragCoord.x+gl_FragCoord.y,14.)<7.) discard;
+        pixel=vec4(vec3(.55,.62,.64)*light,1.);
+        return;
+    }
     bool perPart = texelFetch(palette,ivec2(slot,0),0).a > .5;
     float z = perPart ? (world.z-heights.x)/max(.001,heights.y-heights.x) : world.z/max(.001,heights.z);
     int level = int(255.*clamp(z,0.,1.)+.5);
@@ -82,7 +88,8 @@ void main(){
 }
 """
 
-internal data class Piece(val mesh: Mesh?,val dx: Float,val dy: Float,val tower: Bounds?)
+internal data class Piece(val mesh: Mesh?,val dx: Float,val dy: Float,val tower: Bounds?,
+                          val off: Boolean = false,val marked: Bounds? = null)
 internal data class Frame(val parts: List<Piece>,val yaw: Float,val tilt: Float,val zoom: Float,val cut: Float,
                           val plane: Float? = null,val panX: Float = 0f,val panY: Float = 0f,
                           val walls: Boolean = false)
@@ -193,6 +200,12 @@ internal class BedRenderer(val project: Project) : GLSurfaceView.Renderer {
         glBufferData(GL_ARRAY_BUFFER,bytes,v,GL_STREAM_DRAW)
         draw(bytes/8)
     }
+    /** A frame on the bed around a selected model. */
+    private fun outline(b: Bounds) {
+        val z = .3f
+        for (strip in listOf(Bounds(b.l-2.4f,b.b-2.4f,b.r+2.4f,b.b-.8f,z),Bounds(b.l-2.4f,b.t+.8f,b.r+2.4f,b.t+2.4f,z),
+            Bounds(b.l-2.4f,b.b-.8f,b.l-.8f,b.t+.8f,z),Bounds(b.r+.8f,b.b-.8f,b.r+2.4f,b.t+.8f,z))) box(strip,-2)
+    }
     private fun prepareSection(f: Frame, z: Float): Int {
         val meshes = f.parts.mapNotNull { it.mesh }
         if (lastPlane != z || lastWalls != f.walls || meshes.size != sections.size || meshes.any { !sections.containsKey(it) }) {
@@ -267,8 +280,11 @@ internal class BedRenderer(val project: Project) : GLSurfaceView.Renderer {
             glDisable(GL_DEPTH_TEST)
         }
         val height = f.parts.maxOfOrNull { it.mesh?.bounds?.height ?: 0f } ?: 0f
+        glUniform1i(uniform("off"),0)
+        if (f.plane == null) f.parts.mapNotNull { it.marked }.distinct().forEach(::outline)
         for (piece in f.parts) {
             val mesh = piece.mesh
+            glUniform1i(uniform("off"),if (piece.off) 1 else 0)
             if (mesh != null) {
                 glUniform3f(uniform("heights"),mesh.floor,mesh.bounds.height,height)
                 if (f.plane != null) { drawSection(mesh,piece); continue }
@@ -346,7 +362,43 @@ class PlateView(context: Context, project: Project, private val change: (String)
         private set
     var plate = project.plates.first()
         private set
-    private var selected: Placement? = null
+    /** Models that the next edit applies to. */
+    var picked = emptySet<Placement>()
+        private set
+    /** Called after a selection or layout change. */
+    var onEdit: (() -> Unit)? = null
+    private var touched: Placement? = null
+    private var before: Arrangement? = null
+    private var downX = 0f
+    private var downY = 0f
+    private var single = false
+    private var loose = false
+    private val slop = android.view.ViewConfiguration.get(context).scaledTouchSlop
+
+    fun pick(items: Set<Placement>) {
+        picked = items
+        redraw()
+        onEdit?.invoke()
+    }
+    /** The smallest model under the finger, so a small one next to a large one can be reached. */
+    private fun at(x: Float, y: Float, unit: Float): Placement? {
+        val px = 128f + (x-width/2f)*unit
+        val py = 128f - (y-height/2f)*unit
+        val near = 8f*resources.displayMetrics.density*unit
+        fun hit(b: Bounds, by: Float) = px in b.l-by..b.r+by && py in b.b-by..b.t+by
+        fun best(by: Float) = plate.visible.filter { hit(it.bounds,by) }.minByOrNull { with(it.bounds) { (r-l)*(t-b) } }
+        return best(0f) ?: best(near)
+    }
+    private fun finishDrag() {
+        before?.let {
+            plate.record(it)
+            before = null
+            // A model that was only dragged does not join the next selection by surprise.
+            if (loose) pick(emptySet()) else onEdit?.invoke()
+        }
+        loose = false
+        touched = null
+    }
     private val taps = GestureDetector(context,object: GestureDetector.SimpleOnGestureListener() {
         override fun onDown(e: MotionEvent) = true
         override fun onDoubleTap(e: MotionEvent): Boolean {
@@ -387,9 +439,10 @@ class PlateView(context: Context, project: Project, private val change: (String)
     }
     fun switch(target: Plate, move: Boolean) {
         plane = null; walls = false; panX = 0f; panY = 0f
+        finishDrag()
         plate = target
         moving = move
-        selected = null
+        picked = emptySet()
         yaw = if (move) 0f else -.35f
         tilt = if (move) 0f else .65f
         zoom = if (move) 1f else .85f
@@ -401,8 +454,10 @@ class PlateView(context: Context, project: Project, private val change: (String)
     }
     fun redraw() {
         val pieces = plate.visible.flatMap { obj ->
-            if (obj.tower) listOf(Piece(null,0f,0f,obj.bounds))
-            else obj.parts.map { Piece(it,obj.dx,obj.dy,null) }
+            val mark = obj.bounds.takeIf { obj in picked }
+            if (obj.tower) listOf(Piece(null,0f,0f,obj.bounds,false,mark))
+            else if (plane != null && !obj.on) emptyList()
+            else obj.parts.map { Piece(it,obj.dx,obj.dy,null,!obj.on,mark) }
         }
         renderer.frame = Frame(pieces,yaw,tilt,zoom,cut,plane,panX,panY,walls)
         requestRender()
@@ -413,21 +468,17 @@ class PlateView(context: Context, project: Project, private val change: (String)
         scale.onTouchEvent(event)
         val unit = 300f/(min(width,height)*zoom)
         if (event.pointerCount > 1) {
-            selected = null
+            finishDrag()
+            single = false
             val survivor = if (event.actionMasked == MotionEvent.ACTION_POINTER_UP && event.actionIndex == 0) 1 else 0
             px = event.getX(survivor); py = event.getY(survivor)
             return true
         }
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
-                if (moving) {
-                    val x = 128f + (event.x-width/2f)*unit
-                    val y = 128f - (event.y-height/2f)*unit
-                    selected = plate.visible.lastOrNull {
-                        val b = it.bounds
-                        x in b.l..b.r && y in b.b..b.t
-                    }
-                }
+                single = true
+                downX = event.x; downY = event.y
+                touched = if (moving) at(event.x,event.y,unit) else null
             }
             MotionEvent.ACTION_MOVE -> {
                 val dx = event.x-px; val dy = event.y-py
@@ -435,9 +486,19 @@ class PlateView(context: Context, project: Project, private val change: (String)
                     panX = (panX + dx*unit).coerceIn(-128f,128f)
                     panY = (panY - dy*unit).coerceIn(-128f,128f)
                 } else if (moving) {
-                    selected?.let {
-                        it.move(dx*unit,-dy*unit)
-                        change((if (it.tower) "Tower" else "Model") + "   X %.1f   Y %.1f mm".format(it.bounds.l,it.bounds.b))
+                    val target = touched
+                    if (single && target != null) {
+                        if (before == null && hypot(event.x-downX,event.y-downY) > slop) {
+                            // Dragging a model outside the selection moves only that model.
+                            if (target !in picked) { picked = setOf(target); loose = true }
+                            before = plate.arrangement()
+                            onEdit?.invoke()
+                        }
+                        before?.let {
+                            plate.drag(picked,it,(event.x-downX)*unit,-(event.y-downY)*unit)
+                            val what = if (picked.size > 1) "${picked.size} selected" else if (target.tower) "Tower" else "Model"
+                            change("$what   X %.1f   Y %.1f mm".format(target.bounds.l,target.bounds.b))
+                        }
                     }
                 } else {
                     yaw += dx/width*5f
@@ -445,7 +506,17 @@ class PlateView(context: Context, project: Project, private val change: (String)
                 }
                 redraw()
             }
-            MotionEvent.ACTION_CANCEL, MotionEvent.ACTION_UP -> selected = null
+            MotionEvent.ACTION_CANCEL -> finishDrag()
+            MotionEvent.ACTION_UP -> {
+                val tap = moving && single && before == null && hypot(event.x-downX,event.y-downY) <= slop
+                val target = touched
+                finishDrag()
+                if (tap) pick(when (target) {
+                    null -> emptySet()
+                    in picked -> picked - target
+                    else -> picked + target
+                })
+            }
         }
         px = event.x; py = event.y
         return true

@@ -17,7 +17,8 @@ internal object ProcessRules {
         "support_style" to words("default grid snug tree_slim tree_strong tree_hybrid organic"),
         "brim_type" to words("auto_brim no_brim outer_only inner_only outer_and_inner brim_ears"),
         "ironing_type" to setOf("no ironing","top","topmost","solid"),
-        "print_sequence" to setOf("by layer","by object"),
+        // One object after another needs clearance around the toolhead that nobody has tested on this printer.
+        "print_sequence" to setOf("by layer"),
         "fuzzy_skin" to words("none external all"),
         "gap_fill_target" to words("everywhere topbottom nowhere"),
         "draft_shield" to words("disabled limited enabled"),
@@ -64,7 +65,9 @@ internal object ProcessRules {
             key == "brim_width" -> !raw.endsWith("%") && number <= 50
             else -> number <= 1000
         }
-        if (valid && key == "layer_height") return (plan.choice.height ?: return raw).toString()
+        if (valid && key == "layer_height" && plan.choice.height != null) return plan.choice.height.toString()
+        // Below the profile's minimum, Orca lets the tower fall behind and the nozzle dips beside finished layers.
+        if (valid && key in setOf("layer_height","initial_layer_print_height") && number < ToolChoice.LOWEST) return ToolChoice.LOWEST.toString()
         return raw.takeIf { valid }
     }
 }

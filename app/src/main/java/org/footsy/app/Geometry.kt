@@ -142,36 +142,96 @@ internal fun Gradient.weights(): DoubleArray {
         y0 + (y1-y0)*((x-x0)/(x1-x0)).coerceIn(0.0,1.0)
     }
 }
-class Placement(val parts: List<Mesh>, val initial: Bounds, val tower: Boolean = false) {
+/** Where a model came from in the file: its build item and every mesh resource it needs. */
+class Source(val obj: Int, val instance: Int, val resources: Map<String, Set<Int>>)
+
+class Placement(val parts: List<Mesh>, val initial: Bounds, val tower: Boolean = false,
+                internal val source: Source? = null, private val printed: Boolean = true) {
     var dx = 0f
+        internal set
     var dy = 0f
+        internal set
+    /** Models that are off stay on the plate but are left out of copies and slices. */
+    var on = printed
+        internal set
     val bounds get() = initial.offset(dx,dy)
     fun move(x: Float, y: Float) {
         dx = if (initial.r-initial.l <= 256) (dx+x).coerceIn(-initial.l,256-initial.r) else dx
         dy = if (initial.t-initial.b <= 256) (dy+y).coerceIn(-initial.b,256-initial.t) else dy
     }
+    internal fun reset() { dx = 0f; dy = 0f; on = printed }
+    internal fun copy() = Placement(parts,initial,tower,source,printed).also { it.dx = dx; it.dy = dy; it.on = on }
 }
 
-class Plate(val number: Int, val objects: List<Placement>, tower: Placement?) {
-    var tower = tower
-        internal set(value) { field = value; showTower = value != null }
-    internal var selection: PlateSelection? = null
-    var showTower = tower != null
+/** Every edit on one plate as plain values, for undo and to recognize an outdated slice. */
+internal data class Arrangement(val models: List<Place>, val tower: Place?) {
+    data class Place(val dx: Float, val dy: Float, val on: Boolean = true)
+}
+
+class Plate(val number: Int, val objects: List<Placement>, private val estimate: Placement?) {
+    /** A plate that prints with one tool has no tower. */
+    internal var towered = true
+    val tower get() = estimate?.takeIf { towered }
+    var showTower = estimate != null
     val visible get() = tower?.takeIf { showTower }?.let { objects + it } ?: objects
-    val colors = objects.flatMap { it.parts }.flatMap { it.colors }.toSortedSet()
+    val printing get() = objects.filter { it.on }
+    val colors get() = printing.flatMap { it.parts }.flatMap { it.colors }.toSortedSet()
     fun spools(project: Project) = colors.flatMap { id ->
         project.rows[id-1].recipe?.ids ?: listOf(id)
     }.toSortedSet()
     fun warning(): String? {
-        val items = visible.map { it.bounds }
+        val items = visible.filter { it.on }.map { it.bounds }
+        if (objects.none { it.on }) return "Everything on this plate is turned off"
         if (items.any { !it.onBed() }) return "Outside the 256 mm build volume"
         if (items.indices.any { i -> (0 until i).any { items[it].overlaps(items[i]) } })
             return "Bounding boxes overlap • check spacing"
         return null
     }
+
+    internal fun arrangement(): Arrangement {
+        fun place(p: Placement) = Arrangement.Place(p.dx,p.dy,p.on)
+        return Arrangement(objects.map(::place),tower?.let(::place))
+    }
+    private fun apply(state: Arrangement) {
+        fun put(p: Placement, to: Arrangement.Place) { p.dx = to.dx; p.dy = to.dy; p.on = to.on }
+        objects.zip(state.models).forEach { (p,to) -> put(p,to) }
+        state.tower?.let { to -> estimate?.let { put(it,to) } }
+    }
+    /** A private copy for a background job, so later edits cannot change work in progress. */
+    internal fun frozen() = Plate(number,objects.map { it.copy() },estimate?.copy()).also { it.towered = towered; it.showTower = showTower }
+
+    private val undone = ArrayDeque<Arrangement>()
+    private val done = ArrayDeque<Arrangement>()
+    val canUndo get() = done.isNotEmpty()
+    val canRedo get() = undone.isNotEmpty()
+    /** Run one edit as a single undo step. An edit that changes nothing is not a step. */
+    internal fun edit(change: () -> Unit) {
+        val before = arrangement()
+        change()
+        record(before)
+    }
+    internal fun record(before: Arrangement) {
+        if (arrangement() == before) return
+        done.addLast(before)
+        if (done.size > 100) done.removeFirst()
+        undone.clear()
+    }
+    fun undo() { done.removeLastOrNull()?.let { undone.addLast(arrangement()); apply(it) } }
+    fun redo() { undone.removeLastOrNull()?.let { done.addLast(arrangement()); apply(it) } }
     fun reset() {
-        (objects + listOfNotNull(tower)).forEach { it.dx = 0f; it.dy = 0f }
-        showTower = tower != null
+        edit { objects.forEach { it.reset() }; estimate?.reset() }
+        showTower = estimate != null
+    }
+
+    /** Put [items] at an offset from where [from] had them. The group keeps its shape at the edge of the bed. */
+    internal fun drag(items: Set<Placement>, from: Arrangement, x: Float, y: Float) {
+        apply(from)
+        if (items.isEmpty()) return
+        val boxes = items.map { it.bounds }
+        fun limit(way: Float, low: Float, high: Float) = if (low <= high) way.coerceIn(low,high) else 0f
+        val dx = limit(x,boxes.maxOf { -it.l },boxes.minOf { 256-it.r })
+        val dy = limit(y,boxes.maxOf { -it.b },boxes.minOf { 256-it.t })
+        items.forEach { it.dx += dx; it.dy += dy }
     }
 }
 

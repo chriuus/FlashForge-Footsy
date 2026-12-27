@@ -23,7 +23,8 @@ private class Resource {
 internal class ModelArchive(private val zip: ZipFile, private val layout: Layout, private val colors: Int,
                             private val storage: MeshStorage) {
     private val resources = mutableMapOf<Key,Resource>()
-    private val items = mutableListOf<Pair<Link,Int>>()
+    private data class Item(val link: Link, val instance: Int, val on: Boolean)
+    private val items = mutableListOf<Item>()
     private val plateFor = mutableMapOf<Pair<Int,Int>,Int>()
     private val bases = mutableMapOf<Pair<Int,Int>,Int>()
     private val skip = mutableSetOf<Pair<Int,Int>>()
@@ -49,21 +50,24 @@ internal class ModelArchive(private val zip: ZipFile, private val layout: Layout
         xml(ROOT)
         require(items.isNotEmpty() && items.size <= 128)
         val groups = sortedMapOf<Int,MutableList<Placement>>()
-        val selections = mutableMapOf<Int,PlateSelection>()
         val perPlate = mutableMapOf<Int,Int>()
         val columns = ceil(sqrt(max(1,plates).toDouble())).toInt()
-        for ((item, instance) in items) {
+        for ((item, instance, on) in items) {
             val id = item.key.id
-            val plate = plateFor[id to instance] ?: if (plates <= 1) 1 else error("Unknown plate")
-            val selected = selections.getOrPut(plate) { PlateSelection(plate,columns,layout) }
-            selected.instances.getOrPut(id) { mutableListOf() }.add(instance)
-            val x = selected.x.toFloat()
-            val y = selected.y.toFloat()
+            val plate = plateFor[id to instance] ?: when {
+                // A model that is off can sit beside every plate. It never prints, so leave it out.
+                !on && plates > 0 -> continue
+                plates <= 1 -> 1
+                else -> error("Unknown plate")
+            }
+            val needed = mutableMapOf<String,MutableSet<Int>>()
+            val x = PlateSelection.originX(plate,columns,layout).toFloat()
+            val y = PlateSelection.originY(plate,columns,layout).toFloat()
             val parts = mutableListOf<Mesh>()
             fun follow(link: Link, parents: List<Transform>) {
                 require(++traversals <= 1024 && parents.size < 16)
                 val k = link.key
-                selected.resources.getOrPut(k.file) { mutableSetOf() }.add(k.id)
+                needed.getOrPut(k.file) { mutableSetOf() }.add(k.id)
                 if (k.file !in read) xml(k.file)
                 val resource = resources.getValue(k)
                 val chain = parents + link.transform
@@ -90,11 +94,12 @@ internal class ModelArchive(private val zip: ZipFile, private val layout: Layout
             require(parts.isNotEmpty())
             val bounds = Bounds(parts.minOf { it.bounds.l },parts.minOf { it.bounds.b },
                 parts.maxOf { it.bounds.r },parts.maxOf { it.bounds.t },parts.maxOf { it.bounds.height })
-            groups.getOrPut(plate) { mutableListOf() }.add(Placement(parts,bounds))
+            groups.getOrPut(plate) { mutableListOf() }.add(Placement(parts,bounds,false,Source(id,instance,needed),on))
         }
+        require(groups.isNotEmpty())
         return groups.map { (number,objects) ->
-            val tower = if (layout.tower) estimateTower(layout,number,objects) else null
-            Plate(number,objects,tower).also { it.selection = selections.getValue(number) }
+            Plate(number,objects,estimateTower(layout,number,objects.filter { it.on }.ifEmpty { objects }))
+                .also { it.towered = layout.tower }
         }
     }
 
@@ -192,7 +197,7 @@ internal class ModelArchive(private val zip: ZipFile, private val layout: Layout
                     else if (file == ROOT) {
                         val index = instances[id] ?: 0
                         instances[id] = index+1
-                        if (a.getValue("printable") != "0") items.add(ref to index)
+                        items.add(Item(ref,index,a.getValue("printable") !in setOf("0","false")))
                     }
                 }
                 "mesh" -> {

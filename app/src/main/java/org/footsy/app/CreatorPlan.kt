@@ -14,7 +14,10 @@ internal class ToolLimit(val colors: List<ColorRow>) : IllegalArgumentException(
 
 /** The tower grows when layers get thinner, so a plate can fit at one height and not at another. */
 internal class TowerSpace(plate: Int) : IllegalArgumentException("No free space for the prime tower on plate $plate. " +
-    "Thinner layers need a larger tower, so try thicker layers. Otherwise move or remove a model in Orca first.")
+    "Thinner layers need a larger tower, so try thicker layers. Otherwise move a model or turn one off in the plate view.")
+
+/** The user turned off every model that this copy would contain. */
+internal class NothingToPrint(plate: Int) : IllegalArgumentException("Everything on plate $plate is turned off.")
 
 internal class CreatorPlan(val project: Project, used: Set<Int>, choice: ToolChoice? = null,
                            val selection: PlateSelection? = null) {
@@ -33,7 +36,7 @@ internal class CreatorPlan(val project: Project, used: Set<Int>, choice: ToolCho
     init {
         val needed = mutableSetOf<Int>()
         // Whole projects retain unused recipes. Separate plates need only their own dependencies.
-        val recipes = project.mixes.filter { selection == null || it.id in used }
+        val recipes = project.mixes.filter { selection?.number == null || it.id in used }
         for (id in used + recipes.map { it.id }) {
             require(id in 1..project.rows.size)
             needed.addAll(project.rows[id-1].recipe?.ids ?: listOf(id))
@@ -158,6 +161,9 @@ internal class CreatorPlan(val project: Project, used: Set<Int>, choice: ToolCho
             val safe = ProcessRules.value(key, value.asString, this)
             if (safe == null) notes.add("Target default for $key") else config.addProperty(key, safe)
         }
+        if (choice.height == null && sourceHeight < ToolChoice.LOWEST)
+            notes.add("Raised the layer height to ${ToolChoice.LOWEST} mm, the thinnest for this printer.")
+        if (source["print_sequence"]?.asString == "by object") notes.add("Prints all models layer by layer, not one after another.")
         if (choice.height != null) for (key in listOf("layer_height","top_shell_layers","bottom_shell_layers")) {
             val own = config[key]
             if (key == "layer_height") config.addProperty(key, choice.height.toString())
@@ -223,11 +229,14 @@ internal class CreatorPlan(val project: Project, used: Set<Int>, choice: ToolCho
     private fun tower(plate: Plate, c: JsonObject, notes: MutableSet<String>): Pair<Double,Double> {
         fun num(key: String) = c[key].asDouble
         val index = plate.number-1
-        val x = project.layout.towerX.getOrNull(index)?.toDouble() ?: 148.0
-        val y = project.layout.towerY.getOrNull(index)?.toDouble() ?: 148.0
+        // A tower that was dragged in the plate view starts where it was put. Otherwise use the place from
+        // the file, or the place that the plate view shows.
+        val placed = plate.tower?.takeIf { it.dx != 0f || it.dy != 0f }?.bounds
+        val x = placed?.l?.toDouble() ?: project.layout.towerX.getOrNull(index)?.toDouble() ?: plate.tower?.initial?.l?.toDouble() ?: 148.0
+        val y = placed?.b?.toDouble() ?: project.layout.towerY.getOrNull(index)?.toDouble() ?: plate.tower?.initial?.b?.toDouble() ?: 148.0
         if (physical.size == 1) return 148.0 to 148.0
         val width = num("prime_tower_width")
-        val height = plate.objects.maxOf { it.initial.height } - plate.objects.flatMap { it.parts }.minOf { it.floor }.toDouble()
+        val height = plate.printing.maxOf { it.initial.height } - plate.printing.flatMap { it.parts }.minOf { it.floor }.toDouble()
         val layer = minOf(num("layer_height"), c["initial_layer_print_height"]?.asDouble ?: 1.0).coerceAtLeast(.05)
         // Same size rule as Orca's estimate_wipe_tower_footprint() for this profile. Its mixed
         // sublayers are not modelled there, so those projects keep a deeper reserve. Mixes of
@@ -244,7 +253,7 @@ internal class CreatorPlan(val project: Project, used: Set<Int>, choice: ToolCho
         val gap = 3+if (c["brim_type"]?.asString == "no_brim") 0.0 else num("brim_width")
         val maxX = 256-width-sideX
         val maxY = 256-depth-sideY
-        val models = Footprint(plate.objects)
+        val models = Footprint(plate.printing)
         fun clear(px: Double, py: Double) = px in sideX..maxX && py in sideY..maxY &&
             models.clear(px-sideX-gap, py-sideY-gap, px+width+sideX+gap, py+depth+sideY+gap)
         if (clear(x,y)) return x to y

@@ -16,6 +16,7 @@ data class Project(val rows: List<ColorRow>, val sublayers: Boolean, val layout:
     val physical = rows.filter { it.recipe == null }
     val mixes = rows.filter { it.recipe != null }
     val gradients = mixes.count { it.recipe?.gradient != null }
+    internal fun frozen() = copy(plates = plates.map { it.frozen() })
 }
 
 /** Reads definitions only. Actual tool demand requires mesh and assignment inspection. */

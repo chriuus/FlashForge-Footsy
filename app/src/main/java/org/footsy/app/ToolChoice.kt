@@ -282,7 +282,7 @@ internal data class ToolChoice(val spools: Map<Int, String>, val blends: Map<Int
         fun surface(project: Project, plates: List<Plate>): Map<Int, Area> {
             val slots = DoubleArray(project.rows.size + 1)
             val level = DoubleArray(project.rows.size + 1)
-            for (mesh in plates.flatMap { it.objects }.flatMap { it.parts }) {
+            for (mesh in plates.flatMap { it.printing }.flatMap { it.parts }) {
                 val data = mesh.data.duplicate().order(java.nio.ByteOrder.nativeOrder()).asShortBuffer()
                 val v = ShortArray(12)
                 for (t in 0 until data.limit() / 12) {

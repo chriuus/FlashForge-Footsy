@@ -92,9 +92,9 @@ class MainActivity : Activity() {
             addView(open, LinearLayout.LayoutParams(-1, dp(52)).apply { setMargins(0,dp(18),0,dp(14)) })
             body = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
             addView(body)
-            label(if (CreatorExport.available(context)) "Offline  ·  Save a Creator 5 copy from Filaments  ·  128 MiB limit"
-                else "Offline preview build  ·  Read only  ·  128 MiB limit", 13)
-            label("Layout changes stay in memory. " +
+            label(if (CreatorExport.available(context)) "Your files stay on this phone  ·  128 MiB limit"
+                else "Preview build  ·  Read only  ·  128 MiB limit", 13)
+            label("The original file is never changed. " +
                 if (SliceEngine.available(context)) "Printing is unavailable." else "Slicing and printing are unavailable.", 13)
         }
         scroll.addView(page)
@@ -105,6 +105,7 @@ class MainActivity : Activity() {
         (lastNonConfigurationInstance as? Session)?.let { (project, export) ->
             conversion = export
             render(project)
+            rematch()
             val index = savedInstanceState?.getInt("plate",-1) ?: -1
             if (savedInstanceState?.getBoolean("layers") == true) showLayers()
             else if (index in project.plates.indices) showPlate(project,index)
@@ -145,12 +146,55 @@ class MainActivity : Activity() {
                     body.removeAllViews()
                     if (result != null) {
                         conversion = result.second
-                        result.second?.let { export -> loaded()?.let { spools -> export.options.forEach { it.arrange(spools) } } }
+                        result.second?.let { follow(it,true) }
                         render(result.first)
                         if (result.first.plates.isNotEmpty()) showPlate(result.first)
+                        val export = result.second
+                        address?.let { known -> if (export != null) readPrinter(known) {
+                            // Quiet when the printer is off or out of reach. The last known spools stay.
+                            if (it == null && conversion === export && !SliceJobs.working) {
+                                follow(export,false)
+                                redraw()
+                            }
+                        } }
                     }
                     else body.label("Couldn’t read this project. Choose a Bambu Studio 3MF with supported filament settings, up to 128 MiB.", 16, Color.parseColor("#FFC591"))
                 }
+            }
+        }
+    }
+
+    private var matching = false
+    private var saving = false
+    private var plateChanged: (() -> Unit)? = null
+
+    private fun redraw() {
+        plateChanged?.invoke()
+        if (saving) return
+        body.removeAllViews()
+        displayed?.let(::render)
+    }
+
+    /** Colors depend on which models print. Match them again in the background. */
+    private fun rematch() {
+        val export = conversion ?: return
+        val project = displayed ?: return
+        if (matching || export.stale.isEmpty()) return
+        val plates = export.stale.toSet()
+        val copy = project.frozen()
+        matching = true
+        worker.execute {
+            val next = runCatching { export.rematch(copy,plates) }.getOrNull()
+            runOnUiThread {
+                matching = false
+                if (isDestroyed || isFinishing || conversion !== export) return@runOnUiThread
+                val same = copy.plates.zip(project.plates).all { (a,b) -> a.objects.map { it.on } == b.objects.map { it.on } }
+                if (next != null && same) {
+                    export.stale.clear()
+                    export.apply(next,project) { loaded(it).orEmpty() }
+                } else if (next == null) export.stale.clear()
+                rematch()
+                redraw()
             }
         }
     }
@@ -208,6 +252,10 @@ class MainActivity : Activity() {
     }
 
     private fun conversionPanel(project: Project, export: CreatorExport, preview: Button) = with(body) {
+        if (export.stale.isNotEmpty()) {
+            addView(loading(R.string.matching_colors))
+            return@with
+        }
         label("Creator 5  ·  OpenCreator", 20, Color.WHITE, true)
         val plate = export.selected.plate
         val selector = if (export.options.size > 1) Button(context).apply {
@@ -269,15 +317,19 @@ class MainActivity : Activity() {
                 isAllCaps = false
                 setOnClickListener { run() }
             }.locks(),LinearLayout.LayoutParams(0,-2,1f))
-            val here = loaded()
-            mapped.text = if (here == null) "Tap My printer to tell Footsy which spools are loaded. It then puts each color on the tool that already has it."
+            val here = loaded(export.selected)
+            val family = export.slots.first().material
+            val other = onPrinter().filter { (tool, spool) -> tool in choice.used && !spool.suits(family) }
+            mapped.text = if (here == null && other.isEmpty()) "Tap My printer to read which spools are loaded. Footsy then puts each color on the tool that already has it."
                 else {
-                    val (ready, rest) = choice.used.partition { tool -> here[tool]?.let { ToolChoice.same(it,choice.spools.getValue(tool)) } == true }
-                    val (near, need) = rest.partition { tool -> here[tool]?.let { ToolChoice.near(it,choice.spools.getValue(tool)) } == true }
+                    val (ready, rest) = choice.used.partition { tool -> here?.get(tool)?.let { ToolChoice.same(it,choice.spools.getValue(tool)) } == true }
+                    val (near, need) = rest.partition { tool -> here?.get(tool)?.let { ToolChoice.near(it,choice.spools.getValue(tool)) } == true }
                     fun tools(list: List<Int>) = "Tool " + list.joinToString(", ")
                     listOfNotNull(if (ready.isEmpty()) null else "Already on your printer: ${tools(ready)}.",
                         if (near.isEmpty()) null else "Similar color on your printer: ${tools(near)}.",
-                        if (need.isEmpty()) null else "Load ${tools(need)}.").joinToString(" ")
+                        if (need.isEmpty()) null else "Load ${tools(need)}.",
+                        other.entries.joinToString(" ") { (tool, spool) -> "Tool $tool holds ${spool.material}, but this copy needs $family." }.ifEmpty { null },
+                        if (readAt == 0L) null else "Read from your printer at ${android.text.format.DateFormat.getTimeFormat(context).format(java.util.Date(readAt))}.").joinToString(" ")
                 }
             tune("Spools") { chooseSet(export,change) }
             tune("My printer") { printerSpools(export,change) }
@@ -292,7 +344,12 @@ class MainActivity : Activity() {
         }
         fun lockColors(on: Boolean) { locked = on; refresh() }
         refresh()
-        label("Uses the file’s original layout and a fitted prime tower for multiple tools. Preview edits stay here. Review the saved copy in Orca before printing.",14)
+        val models = project.plates.filter { plate == null || it.number == plate }.flatMap { it.objects }
+        val off = models.count { !it.on }
+        val moved = models.count { it.on && (it.dx != 0f || it.dy != 0f) }
+        if (off + moved > 0) label("Your layout: " + listOfNotNull(if (moved > 0) "$moved moved" else null,
+            if (off > 0) "$off not printing" else null).joinToString(", ") + ".",15,mint)
+        label("Uses the layout from the plate view and a fitted prime tower for multiple tools. Your original file stays unchanged. Review the saved copy in Orca before printing.",14)
         val status = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
         val save = Button(context).apply {
             if (plate == null) setText(R.string.save_copy) else text = getString(R.string.save_plate,plate)
@@ -301,6 +358,8 @@ class MainActivity : Activity() {
             setTextColor(Color.parseColor("#102329"))
             setOnClickListener {
                 val choice = export.choice!!
+                val work = project.frozen()
+                saving = true
                 open.isEnabled = false
                 selector?.isEnabled = false
                 preview.isEnabled = false
@@ -309,8 +368,9 @@ class MainActivity : Activity() {
                 status.removeAllViews()
                 status.addView(loading(R.string.converting_project))
                 worker.execute {
-                    val result = runCatching { export.save(applicationContext, project, choice, plate) }
+                    val result = runCatching { export.save(applicationContext, work, choice, plate) }
                     runOnUiThread {
+                        saving = false
                         if (isDestroyed || isFinishing) return@runOnUiThread
                         open.isEnabled = true
                         selector?.isEnabled = true
@@ -420,6 +480,11 @@ class MainActivity : Activity() {
             .setItems(options.map { it.first }.toTypedArray()) { _, i -> options[i].second() }.show()
     }
 
+    private fun inset(field: View) = FrameLayout(this).apply {
+        setPadding(dp(20),0,dp(20),0)
+        addView(field,-1,-2)
+    }
+
     private fun askColor(tool: Int, current: String?, done: (String) -> Unit) {
         val field = android.widget.EditText(this).apply {
             setText(current?.take(7) ?: "#")
@@ -429,45 +494,117 @@ class MainActivity : Activity() {
         }
         android.app.AlertDialog.Builder(this).setTitle("Color of the spool on Tool $tool")
             .setMessage("The code is often printed on the spool or its product page, for example #0086D6.")
-            .setView(field).setNegativeButton("Cancel",null).setPositiveButton("OK") { _, _ ->
+            .setView(inset(field)).setNegativeButton("Cancel",null).setPositiveButton("OK") { _, _ ->
                 val hex = "#" + field.text.toString().trim().removePrefix("#")
                 if (Regex("#[0-9A-Fa-f]{6}").matches(hex)) done(hex.uppercase(java.util.Locale.ROOT))
                 else android.widget.Toast.makeText(this,"Use six digits or letters A to F after the #.",android.widget.Toast.LENGTH_LONG).show()
             }.show()
     }
 
-    /** What the user says is on the printer. Footsy does not read it from the printer yet. */
-    private fun saveLoaded(spools: Map<Int, String>) = getPreferences(MODE_PRIVATE).edit().remove("spools")
-        .putString("loaded",spools.entries.joinToString(" ") { "${it.key}=${it.value.take(7)}" }).apply()
-    private fun loaded(): Map<Int, String>? = runCatching {
-        getPreferences(MODE_PRIVATE).getString("loaded",null)!!.split(' ').associate { it.substringBefore('=').toInt() to it.substringAfter('=') }
-            .also { spools -> require(spools.all { (t, hex) -> t in 1..4 && Regex("#[0-9A-Fa-f]{6}").matches(hex) }) }
-    }.getOrNull()
+    /** What is on the printer, read from it or entered by hand. A spool without a color is loaded but unknown. */
+    private fun saveLoaded(spools: Map<Int, Spool>) = getPreferences(MODE_PRIVATE).edit().remove("spools").apply {
+        if (spools.isEmpty()) remove("loaded") else putString("loaded",spools.entries.joinToString(" ") { (tool, s) ->
+            "$tool=${s.hex.orEmpty()}" + if (s.material.isEmpty()) "" else "," + android.net.Uri.encode(s.material) })
+    }.apply()
+    private fun onPrinter(): Map<Int, Spool> = runCatching {
+        getPreferences(MODE_PRIVATE).getString("loaded",null)!!.split(' ').associate {
+            val value = it.substringAfter('=')
+            it.substringBefore('=').toInt() to Spool(value.substringBefore(',').ifEmpty { null },android.net.Uri.decode(value.substringAfter(',',"")))
+        }.also { spools -> require(spools.all { (t, s) -> t in 1..4 && (s.hex == null || Regex("#[0-9A-Fa-f]{6}").matches(s.hex)) }) }
+    }.getOrDefault(emptyMap())
+    /** Colors that this selection can really use. A spool of another material cannot stand in for it. */
+    private fun loaded(option: CreatorExport.Option): Map<Int, String>? {
+        val family = option.slots.firstOrNull()?.material ?: return null
+        return onPrinter().filterValues { it.hex != null && it.suits(family) }.mapValues { it.value.hex!! }.ifEmpty { null }
+    }
+    private fun follow(export: CreatorExport, all: Boolean) = export.options.forEach {
+        if (all || it.choice == it.suggested) it.arrange(loaded(it).orEmpty())
+    }
+
+    private var readAt = 0L
+    private val address get() = getPreferences(MODE_PRIVATE).getString("printer",null)
+
+    /** Read the loaded spools in the background. Only sends status requests. */
+    private fun readPrinter(address: String, done: (PrinterProblem?) -> Unit) {
+        kotlin.concurrent.thread(name = "printer-read") {
+            val result = runCatching { val link = PrinterLink(address); link.address to link.spools() }
+            runOnUiThread {
+                if (isDestroyed || isFinishing) return@runOnUiThread
+                result.onSuccess { (clean, spools) ->
+                    val before = onPrinter()
+                    // Keep a color entered by hand when the printer only knows that something is loaded.
+                    saveLoaded(spools.mapValues { (tool, s) -> if (s.hex == null) s.copy(hex = before[tool]?.hex) else s })
+                    getPreferences(MODE_PRIVATE).edit().putString("printer",clean).apply()
+                    readAt = System.currentTimeMillis()
+                }
+                done(result.exceptionOrNull()?.let { it as? PrinterProblem ?: PrinterProblem("Couldn’t read the printer.") })
+            }
+        }
+    }
+
+    private fun askPrinter(then: () -> Unit) {
+        val field = android.widget.EditText(this).apply {
+            setText(address.orEmpty())
+            hint = "192.168.1.50"
+            inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_URI
+            filters = arrayOf(android.text.InputFilter.LengthFilter(200))
+            setSelection(text.length)
+        }
+        android.app.AlertDialog.Builder(this).setTitle("Your printer’s address")
+            .setMessage("The address you open in a browser for Fluidd or Mainsail. Footsy only reads which spools are loaded. It stays on this phone.")
+            .setView(inset(field)).setNegativeButton("Cancel",null).setPositiveButton("Read spools") { _, _ -> readNow(field.text.toString(),then) }.show()
+    }
+
+    private fun readNow(address: String, then: () -> Unit) {
+        val wait = android.app.AlertDialog.Builder(this).setMessage("Reading your printer…").setCancelable(false).show()
+        readPrinter(address) { problem ->
+            wait.dismiss()
+            if (problem == null) then()
+            else android.app.AlertDialog.Builder(this).setTitle("Couldn’t read your printer").setMessage(problem.message)
+                .setPositiveButton("Change address") { _, _ -> askPrinter(then) }.setNegativeButton("Close",null).show()
+        }
+    }
 
     private fun printerSpools(export: CreatorExport, change: (ToolChoice) -> Unit) {
-        val here = loaded().orEmpty()
+        val here = onPrinter()
         val choice = export.choice!!
         /** Mapping again keeps the chosen colors and only moves them between tools. */
-        fun save(spools: Map<Int, String>) {
-            if (spools.isEmpty()) getPreferences(MODE_PRIVATE).edit().remove("loaded").apply() else saveLoaded(spools)
-            export.options.forEach { if (it !== export.selected && it.choice == it.suggested) it.arrange(spools) }
-            change(choice.arrange(spools))
+        fun apply() {
+            export.options.forEach { if (it !== export.selected && it.choice == it.suggested) it.arrange(loaded(it).orEmpty()) }
+            change(export.choice!!.arrange(loaded(export.selected).orEmpty()))
         }
+        fun save(spools: Map<Int, Spool>) {
+            saveLoaded(spools)
+            readAt = 0
+            apply()
+        }
+        fun again() { apply(); printerSpools(export,change) }
         val options = mutableListOf<Pair<CharSequence, () -> Unit>>()
-        for (tool in 1..4) options.add((here[tool]?.let { dot(it,"Tool $tool   $it") } ?: "Tool $tool   not set") to {
+        val known = address
+        options.add((if (known == null) "Read the spools from my printer" else "Read again") to { if (known == null) askPrinter(::again) else readNow(known,::again) })
+        for (tool in 1..4) options.add(here[tool].let { spool ->
+            val text = "Tool $tool   " + listOfNotNull(spool?.material?.ifEmpty { null },spool?.hex ?: spool?.let { "color not set" })
+                .joinToString("   ").ifEmpty { if (readAt > 0) "empty" else "not set" }
+            if (spool?.hex != null) dot(spool.hex,text) else text
+        } to {
+            val material = here[tool]?.material.orEmpty()
             val picks = mutableListOf<Pair<CharSequence, () -> Unit>>()
             for ((name, hex) in ToolChoice.BASICS + listOf("Red" to "#C12E1F", "Orange" to "#FF6A13", "Green" to "#00AE42", "Blue" to "#0A2989", "Purple" to "#5E43B7", "Gray" to "#8E9089"))
-                picks.add(dot(hex,name) to { save(here + (tool to hex)); printerSpools(export,change) })
-            picks.add("Enter a color code" to { askColor(tool,here[tool]) { save(here + (tool to it)); printerSpools(export,change) } })
+                picks.add(dot(hex,name) to { save(here + (tool to Spool(hex,material))); printerSpools(export,change) })
+            picks.add("Enter a color code" to { askColor(tool,here[tool]?.hex) { save(here + (tool to Spool(it,material))); printerSpools(export,change) } })
             if (tool in here) picks.add("Empty" to { save(here - tool); printerSpools(export,change) })
             android.app.AlertDialog.Builder(this).setTitle("On Tool $tool now").setItems(picks.map { it.first }.toTypedArray()) { _, i -> picks[i].second() }.show()
             Unit
         })
-        options.add("Same as this plate shows" to { save(choice.spools) })
+        options.add("Same as this plate shows" to { save(choice.spools.mapValues { Spool(it.value.take(7),export.slots.first().material) }) })
+        if (known != null) {
+            options.add("Change the printer’s address" to { askPrinter(::again) })
+            options.add("Forget this printer" to { getPreferences(MODE_PRIVATE).edit().remove("printer").apply(); readAt = 0 })
+        }
         android.app.AlertDialog.Builder(this).setTitle("Spools on your printer")
             .setItems(options.map { it.first }.toTypedArray()) { _, i -> options[i].second() }
             .setNegativeButton("Close",null).apply {
-                if (here.isNotEmpty()) setPositiveButton("Print with these") { _, _ -> change(export.selected.fit(here,choice.height)) }
+                loaded(export.selected)?.let { usable -> setPositiveButton("Print with these") { _, _ -> change(export.selected.fit(usable,choice.height)) } }
             }.show()
     }
 
@@ -475,7 +612,7 @@ class MainActivity : Activity() {
         val height = export.choice!!.height
         val option = export.selected
         val basics = ToolChoice.BASICS.toMap()
-        val here = loaded().orEmpty()
+        val here = loaded(option).orEmpty()
         fun set(vararg names: String) = names.withIndex().associate { (i, n) -> i + 1 to basics.getValue(n) }
         val own = option.suggested!!.spools
         val sets = listOfNotNull("Best color, from any spools" to { option.best((option.slots.map { it.hex } + basics.values + here.values),height) },
@@ -549,16 +686,15 @@ class MainActivity : Activity() {
         unregisterBack = null
         val number = viewport?.plate?.number
         viewport = null
+        plateChanged = null
         conversion?.let { export ->
-            if (export.selected.plate != null && number != export.selected.plate) {
+            if (export.selected.plate != null && number != export.selected.plate)
                 export.options.firstOrNull { it.plate == number }?.let {
                     export.selected = it
-                    body.removeAllViews()
-                    render(requireNotNull(displayed))
                     inspector.scrollTo(0,0)
                 }
-            }
         }
+        redraw()
         setContentView(inspector)
     }
 
@@ -628,9 +764,14 @@ class MainActivity : Activity() {
         val walls = sectionModes.control("Wall preview")
         val modes = row()
         val orbit = modes.control("3D view")
-        val move = modes.control("Move")
+        val move = modes.control("Edit")
         val section = modes.control("Section")
         val reset = modes.control("Reset")
+        val edits = row()
+        val undo = edits.control("Undo")
+        val redo = edits.control("Redo")
+        val prints = edits.control("")
+        val every = edits.control("")
         val actions = row()
         val colors = actions.control("Filaments")
         val look = actions.control("")
@@ -692,9 +833,21 @@ class MainActivity : Activity() {
             val mixes = plate.colors.count { p.rows[it-1].recipe != null }
             summary.text = getString(R.string.plate_summary,ids.joinToString(),mixes)
             val warn = plate.warning()
-            status.text = listOfNotNull(if (view.moving) "Drag a model or amber tower • pinch to zoom"
+            val chosen = view.picked.filter { !it.tower }
+            val off = plate.objects.count { !it.on }
+            edits.visibility = if (view.moving && planes == null) View.VISIBLE else View.GONE
+            for ((button, on) in listOf(undo to plate.canUndo, redo to plate.canRedo, prints to chosen.isNotEmpty(), every to true)) {
+                button.active(false)
+                button.isEnabled = on
+                button.alpha = if (on) 1f else .45f
+            }
+            prints.setText(if (chosen.isNotEmpty() && chosen.none { it.on }) R.string.print_on else R.string.print_off)
+            every.setText(if (view.picked.isEmpty()) R.string.select_all else R.string.select_none)
+            status.text = listOfNotNull(if (view.moving) (if (view.picked.isEmpty()) "Tap to select • drag to move • pinch to zoom"
+                    else "${view.picked.size} selected • drag " + if (view.picked.size > 1) "one to move them together" else "to move") + if (off > 0) " • $off not printing" else ""
                 else "Drag to orbit • pinch to zoom",warn).joinToString("\n")
             status.setTextColor(if (warn==null) soft else Color.parseColor("#FFCE89"))
+            val applies = conversion?.covering(plate.number) != null
             val inspecting = planes != null
             sectionModes.visibility = if (inspecting) View.VISIBLE else View.GONE
             painted.active(!wallMode)
@@ -712,8 +865,8 @@ class MainActivity : Activity() {
             note.setText(when {
                 inspecting && wallMode -> R.string.note_walls
                 inspecting -> R.string.note_section
-                plate.tower == null -> R.string.note_no_tower
-                plate.showTower -> R.string.note_tower
+                plate.tower == null -> if (applies) R.string.note_layout_no_tower else R.string.note_no_tower
+                plate.showTower -> if (applies) R.string.note_layout else R.string.note_tower
                 else -> R.string.note_bin
             })
             setHeight(slider.progress)
@@ -742,9 +895,32 @@ class MainActivity : Activity() {
         prevLayer.setOnClickListener { slider.incrementProgressBy(-1) }
         nextLayer.setOnClickListener { slider.incrementProgressBy(1) }
         look.setOnClickListener { original = !original; refresh() }
+        /** Only a model that starts or stops printing can change the colors that are needed. */
+        fun edit(run: (Plate) -> Unit) {
+            val plate = view.plate
+            val before = plate.objects.map { it.on }
+            run(plate)
+            if (plate.objects.map { it.on } != before) {
+                conversion?.stale?.add(plate.number)
+                rematch()
+            }
+            view.redraw()
+            refresh()
+        }
+        plateChanged = { view.redraw(); refresh() }
+        view.onEdit = { refresh() }
+        undo.setOnClickListener { edit { it.undo() } }
+        redo.setOnClickListener { edit { it.redo() } }
+        prints.setOnClickListener {
+            val chosen = view.picked.filter { !it.tower }
+            val on = chosen.none { it.on }
+            edit { plate -> plate.edit { chosen.forEach { it.on = on } } }
+        }
+        every.setOnClickListener { view.pick(if (view.picked.isEmpty()) view.plate.objects.toSet() else emptySet()) }
         reset.setOnClickListener {
-            if (planes==null) view.plate.reset()
-            mode(view.plate,view.moving,planes!=null,true)
+            val inspecting = planes != null
+            if (!inspecting) edit { it.reset() }
+            mode(view.plate,view.moving,inspecting,true)
         }
         colors.setOnClickListener { closePlate() }
         tower.setOnClickListener { view.plate.showTower = !view.plate.showTower; refresh() }
