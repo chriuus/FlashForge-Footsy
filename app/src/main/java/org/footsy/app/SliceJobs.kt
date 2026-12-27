@@ -25,7 +25,9 @@ internal object SliceJobs {
     sealed interface State
     data class Working(val percent: Int, val text: String) : State
     /** [paths] is missing when the engine could not write a layer preview. */
-    data class Done(val report: SliceReport, val gcode: File, val paths: File?, val check: GcodeCheck.Result) : State {
+    data class Done(val report: SliceReport, val gcode: File, val paths: File?, val check: GcodeCheck.Result,
+                    /** The plate as it will print. The same picture is inside the file, unless it did not fit. */
+                    val picture: android.graphics.Bitmap? = null) : State {
         /** Nothing found by Orca or by Footsy speaks against printing this file. */
         val printable get() = check.passed && !report.outside && !report.collision
         /** Where the user saved this slice, once they did. */
@@ -136,8 +138,20 @@ internal object SliceJobs {
                 val input = current.input
                 val tools = input.choice.used.map { it - 1 }.toSet()
                 val family = input.work.rows[input.choice.blends.keys.first() - 1].material
-                Done(SliceReport.parse(text), gcode, File(current.directory, "plate.paths").takeIf { it.isFile },
-                    GcodeCheck.run(gcode, tools, family, input.work.sublayers))
+                fun check(file: File) = GcodeCheck.run(file, tools, family, input.work.sublayers)
+                val picture = runCatching {
+                    val rows = input.work.rows
+                    PlatePicture.draw(input.work, input.work.plates.single { it.number == input.number },
+                        rows.map { it.copy(hex = input.choice.printed(it, rows).hex) })
+                }.getOrNull()
+                val pictured = File(current.directory, "plate-pictured.gcode")
+                // A picture is a nicety. If the file with it does not pass, the plain file decides.
+                val best = picture?.let { runCatching { if (pictured.parentFile!!.usableSpace > gcode.length() * 2 &&
+                    PlatePicture.insert(gcode, pictured, PlatePicture.comments(it))) check(pictured) else null }.getOrNull() }?.takeIf { it.passed }
+                val file = if (best != null) pictured else gcode
+                (if (best != null) gcode else pictured).delete()
+                Done(SliceReport.parse(text), file, File(current.directory, "plate.paths").takeIf { it.isFile },
+                    best ?: check(gcode), picture?.let { PlatePicture.fit(it, 480, 480) })
             }.getOrElse { Failed(it.message ?: "The slice result could not be read.") }
             Handler(Looper.getMainLooper()).post {
                 if (job === current) finish(current, if (current.canceling) Canceled else result)

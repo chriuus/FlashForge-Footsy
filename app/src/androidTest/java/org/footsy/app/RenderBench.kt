@@ -1,8 +1,6 @@
 @file:Suppress("DEPRECATION")
 package org.footsy.app
 
-import android.opengl.EGL14.*
-import android.opengl.EGLConfig
 import android.opengl.GLES30
 import android.os.Bundle
 import android.test.InstrumentationTestCase
@@ -26,7 +24,7 @@ class RenderBench : InstrumentationTestCase() {
         cacheByIdentity[mesh] = 1
         val lookups = measureNanoTime { repeat(10000) { check(cacheByIdentity[mesh] == 1) } }
         report("loadMs=${load/1000000} bytes=${mesh.data.capacity()} scanMs=${scan/1000000} identityNs=${lookups/10000}")
-        offscreen {
+        offscreen(1080,1440) {
             val renderer = BedRenderer(p)
             renderer.onSurfaceCreated(null,null)
             renderer.onSurfaceChanged(null,1080,1440)
@@ -73,6 +71,23 @@ class RenderBench : InstrumentationTestCase() {
         }
     }
 
+    /** The picture inside sliced files. Uses the same staged project and leaves the pictures beside it. */
+    fun testPlatePicture() {
+        val cache = instrumentation.targetContext.cacheDir
+        val source = File(cache,"orbit-benchmark.3mf")
+        if (!source.isFile) return
+        val p = source.inputStream().use { ProjectReader.inspect(it,cache) }
+        val picture = PlatePicture.draw(p,p.plates.first(),p.rows)
+        val time = measureNanoTime { PlatePicture.draw(p,p.plates.first(),p.rows) } / 1_000_000
+        val comments = PlatePicture.comments(picture)
+        assertTrue(comments.length in 1..PlatePicture.MOST)
+        report("pictureMs=$time side=${picture.width} comments=${comments.length} " +
+            comments.lines().filter { "begin" in it })
+        for ((w, h) in listOf(300 to 300,140 to 110)) File(cache,"picture-$w.png").outputStream().use {
+            val pixels = IntArray(w*h).also { a -> PlatePicture.fit(picture,w,h).getPixels(a,0,w,0,0,w,h) }
+            it.write(PlatePicture.png(pixels,w)) }
+    }
+
     /** Opt in with cache/layers-benchmark.paths. Leaves one picture per view beside it. */
     fun testLayerFrames() {
         val cache = instrumentation.targetContext.cacheDir
@@ -80,7 +95,7 @@ class RenderBench : InstrumentationTestCase() {
         if (!source.isFile) return
         val paths = LayerPaths.open(source)
         val shell = paths.shell()
-        offscreen {
+        offscreen(1080,1440) {
             val renderer = LayerRenderer(intArrayOf(0x3A3A3A,0xFFFF00,0x6A00D5,0xFF0000))
             renderer.onSurfaceCreated(null,null)
             renderer.onSurfaceChanged(null,1080,1440)
@@ -111,27 +126,6 @@ class RenderBench : InstrumentationTestCase() {
         }
     }
 
-    private fun offscreen(draw: () -> Unit) {
-        val display = eglGetDisplay(EGL_DEFAULT_DISPLAY)
-        check(eglInitialize(display,null,0,null,0))
-        var surface = EGL_NO_SURFACE
-        var context = EGL_NO_CONTEXT
-        try {
-            val config = arrayOfNulls<EGLConfig>(1)
-            val attrs = intArrayOf(EGL_SURFACE_TYPE,EGL_PBUFFER_BIT,EGL_RENDERABLE_TYPE,0x40,
-                EGL_RED_SIZE,8,EGL_GREEN_SIZE,8,EGL_BLUE_SIZE,8,EGL_DEPTH_SIZE,24,EGL_NONE)
-            check(eglChooseConfig(display,attrs,0,config,0,1,IntArray(1),0))
-            surface = eglCreatePbufferSurface(display,config[0],intArrayOf(EGL_WIDTH,1080,EGL_HEIGHT,1440,EGL_NONE),0)
-            context = eglCreateContext(display,config[0],EGL_NO_CONTEXT,intArrayOf(EGL_CONTEXT_CLIENT_VERSION,3,EGL_NONE),0)
-            check(eglMakeCurrent(display,surface,surface,context))
-            draw()
-        } finally {
-            eglMakeCurrent(display,EGL_NO_SURFACE,EGL_NO_SURFACE,EGL_NO_CONTEXT)
-            if (context != EGL_NO_CONTEXT) eglDestroyContext(display,context)
-            if (surface != EGL_NO_SURFACE) eglDestroySurface(display,surface)
-            eglTerminate(display)
-        }
-    }
     private fun report(text: String) =
         instrumentation.sendStatus(2,Bundle().apply { putString("stream",text+"\n") })
 }

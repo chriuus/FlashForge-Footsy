@@ -166,8 +166,19 @@ internal class SlicePanel(private val host: MainActivity, private val project: P
         val text = "${done.report.time}  ·  %.1f g\n\n".format(done.report.grams) +
             PrintStart.lines(input.choice.used, input.choice.spools, spools).joinToString("\n") +
             "\n\nThe printer heats up and moves as soon as you tap Start print. Stay with it, ready to stop it."
-        val dialog = AlertDialog.Builder(context).setTitle("Start this print?").setMessage(text)
-            .setView(android.widget.FrameLayout(context).apply { setPadding(host.dp(20), 0, host.dp(20), 0); addView(clear, -1, -2) })
+        val body = LinearLayout(context).apply {
+            orientation = VERTICAL
+            setPadding(host.dp(24), host.dp(12), host.dp(24), 0)
+            done.picture?.let { picture -> addView(android.widget.ImageView(context).apply {
+                setImageBitmap(picture)
+                scaleType = android.widget.ImageView.ScaleType.FIT_CENTER
+                contentDescription = context.getString(R.string.plate_picture)
+            }, LayoutParams(-1, host.dp(190)).apply { bottomMargin = host.dp(12) }) }
+            addView(android.widget.TextView(context).apply { setText(text); textSize = 16f; setTextColor(Color.WHITE) })
+            addView(clear, LayoutParams(-1, -2).apply { topMargin = host.dp(12) })
+        }
+        val dialog = AlertDialog.Builder(context).setTitle("Start this print?")
+            .setView(android.widget.ScrollView(context).apply { addView(body) })
             .setNegativeButton("Not now", null)
             .setPositiveButton(R.string.start_print) { _, _ -> begin(address, done, sent, read) }.show()
         val start = dialog.getButton(AlertDialog.BUTTON_POSITIVE)

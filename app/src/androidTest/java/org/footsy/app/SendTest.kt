@@ -111,7 +111,8 @@ class SendTest : InstrumentationTestCase() {
             fun set(field: String, value: Any) = SliceJobs::class.java.getDeclaredField(field).apply { isAccessible = true }.set(SliceJobs, value)
             fun fresh() = instrumentation.runOnMainSync {
                 done = SliceJobs.Done(SliceReport(2220.0, 30, 91, setOf(0, 1), 4, listOf(SliceReport.Use(1, 2.9, 0.0, 0.0), SliceReport.Use(2, 3.6, 0.0, 0.0)),
-                    1, emptyList(), false, false), gcode, null, GcodeCheck.Result(emptyList(), sha, 1, 6.0, 300.0))
+                    1, emptyList(), false, false), gcode, null, GcodeCheck.Result(emptyList(), sha, 1, 6.0, 300.0),
+                    PlatePicture.fit(PlatePicture.draw(project, project.plates[0], project.rows.mapIndexed { i, r -> r.copy(hex = listOf("#FFEB3B", "#E91E63")[i]) }), 480, 480))
                 set("input", SliceJobs.Input(export, project, export.selected.plate, 1, export.choice!!))
                 set("state", done)
                 panel = SlicePanel(screen, project, export)

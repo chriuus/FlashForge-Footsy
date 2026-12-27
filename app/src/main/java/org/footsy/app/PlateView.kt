@@ -94,7 +94,8 @@ internal data class Frame(val parts: List<Piece>,val yaw: Float,val tilt: Float,
                           val plane: Float? = null,val panX: Float = 0f,val panY: Float = 0f,
                           val walls: Boolean = false)
 
-internal class BedRenderer(val project: Project) : GLSurfaceView.Renderer {
+/** [bare] leaves out the bed and keeps the background clear. */
+internal class BedRenderer(val project: Project, private val bare: Boolean = false) : GLSurfaceView.Renderer {
     @Volatile var frame = Frame(emptyList(),0f,0f,1f,512f)
     /** Colors as they will print. Set from the UI thread. */
     @Volatile var rows = project.rows
@@ -135,7 +136,7 @@ internal class BedRenderer(val project: Project) : GLSurfaceView.Renderer {
         check(status[0] != 0) { glGetProgramInfoLog(program) }
         glUseProgram(program)
         glEnable(GL_DEPTH_TEST)
-        glClearColor(.055f,.106f,.125f,1f)
+        if (bare) glClearColor(0f,0f,0f,0f) else glClearColor(.055f,.106f,.125f,1f)
         buffers.clear()
         sections.clear()
         lastPlane = null
@@ -265,7 +266,7 @@ internal class BedRenderer(val project: Project) : GLSurfaceView.Renderer {
         glUniform1i(uniform("section"),0)
         glUniform4f(uniform("rotation"),cos(f.yaw),sin(f.yaw),cos(f.tilt),sin(f.tilt))
         glUniform1f(uniform("cutoff"),f.cut)
-        box(Bounds(0f,0f,256f,256f,-.2f),-1)
+        if (!bare) box(Bounds(0f,0f,256f,256f,-.2f),-1)
         if (f.plane != null) {
             val count = prepareSection(f,f.plane)
             if (frame === f) reportSection?.invoke(count)

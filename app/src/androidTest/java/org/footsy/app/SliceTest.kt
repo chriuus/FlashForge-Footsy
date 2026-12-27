@@ -83,6 +83,9 @@ class SliceTest : InstrumentationTestCase() {
             // A refused file is kept for a closer look, next to the staged model.
             if (!it.check.passed) it.gcode.copyTo(java.io.File(context.cacheDir, "slice-fixture-refused.gcode"), true)
             assertTrue(it.check.problems.toString(), it.check.passed)
+            // The picture is part of the checked file.
+            assertNotNull(it.picture)
+            assertTrue(it.gcode.useLines { lines -> lines.take(2000).count { l -> l.startsWith("; thumbnail begin ") } } >= 1)
         }
         return SliceJobs.state!!
     }
