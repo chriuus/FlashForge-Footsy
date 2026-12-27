@@ -252,7 +252,13 @@ internal class RawMesh {
         val codes = paint.copyOf(written)
         val n = Geometry.expand(xyz,ids,codes,base,used,budget,null)
         require(n in 1..budget)
-        val data = ByteBuffer.allocateDirect(n*24).order(ByteOrder.nativeOrder())
+        // Android charges direct buffers against the managed heap. Let ProjectReader
+        // fall back to the inspector if this large allocation alone cannot fit.
+        val data = try {
+            ByteBuffer.allocateDirect(n*24).order(ByteOrder.nativeOrder())
+        } catch (error: OutOfMemoryError) {
+            throw IllegalArgumentException("Insufficient memory for painted preview", error)
+        }
         require(Geometry.expand(xyz,ids,codes,base,used,n,data) == n)
         return Mesh(data, Bounds(l,b,r,t,h), used.indices.filter { used[it]!=0 }.toSet(), nf/4,floor,
             if (keepTopology) Topology(xyz,ids) else null)

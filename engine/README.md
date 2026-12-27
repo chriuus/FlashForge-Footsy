@@ -1,6 +1,6 @@
 # ARM64 Orca proof of concept
 
-This optional instrumentation build uses OrcaStudio's Android toolchain, dependency recipes and headless CMake configuration with the exact OrcaSlicer source revision it targets. The only JNI operation slices a generated 20 mm cube at (100, 100). It calls upstream Print::apply, Print::validate, Print::process and Print::export_gcode. The project's section and wall renderers are never called. The normal APK has no dependency on this build.
+This optional instrumentation build uses OrcaStudio's Android toolchain, dependency recipes and headless CMake configuration with the exact OrcaSlicer source revision it targets. It slices a generated 20 mm cube or an explicitly reviewed converter fixture. It calls upstream load_bbs_3mf, Print::apply, Print::validate, Print::process and Print::export_gcode. The normal APK has no dependency on this build. The instrumentation app has a separate package, cache and process, with no launcher or file picker.
 
 ## Source and build boundaries
 
@@ -46,7 +46,21 @@ Install the two resulting debug APKs on the chosen test device. Run the generate
 
 ```bash
 adb shell am instrument -w -e class 'org.footsy.app.OrcaProbe#testCube' \
-    org.footsy.app.test/android.test.InstrumentationTestRunner
+    org.footsy.app.probe.test/android.test.InstrumentationTestRunner
 ```
 
-The optional testReference case requires a reviewed, resolved single-material four-head fixture staged as cache/orca-reference.json in the debug app. Never use raw downloaded settings. Only this case retains cache/orca-reference.gcode for offline comparison. Confirm that the instrumentation result includes the reference=true line. A missing fixture skips that work. Retrieve output with run-as, then remove both private files. Compare with a matching trusted desktop cube using `python3 engine/compare.py DESKTOP MOBILE`. The comparator checks selected settings, layer heights, specific machine commands and the exact ordered G0–G3 motion lines. It does not certify a safe print. Never send test output to a printer.
+The optional testReference case requires a reviewed, resolved single-material four-head fixture staged as cache/orca-reference.json in the probe package. Never use raw downloaded settings. This case retains cache/orca-reference.gcode for offline comparison. Confirm that the instrumentation result includes the reference=true line. A missing fixture skips that work. Retrieve output with run-as, then remove both private files. Compare with a matching trusted desktop cube using `python3 engine/compare.py DESKTOP MOBILE`. The comparator checks selected settings, layer heights, specific machine commands and the exact ordered G0–G3 motion lines.
+
+## Converted plate experiment
+
+Only use a trusted local converter output whose complete archive, configuration, machine commands, paths and embedded settings have already been reviewed. Record its SHA-256 at review time. A matching digest checks identity only. This runner is not a general 3MF sanitizer. Never use an original MakerWorld download directly. Keep all fixtures and outputs under the ignored private directory.
+
+```bash
+python3 -B -m unittest discover -s engine
+python3 -B engine/run_fixture.py "$FIXTURE" "$REVIEWED_SHA256" private/mobile.gcode --serial "$ANDROID_SERIAL" --plate 1
+python3 -B engine/paths.py "$DESKTOP_GCODE" private/mobile.gcode
+```
+
+The runner explicitly stages one archive via USB, checks it with Footsy's reader and passes the original reviewed bytes to Orca. The display mesh is released before slicing. The test accepts only the converter's 256 mm square plate grid, four 0.4 mm heads and unambiguous instance IDs for multi-plate inputs. Unsupported or unmatched instances fail the test. No original files are written. The runner retrieves the generated text and checks the embedded mix rows against the fixture. It removes the staged files on completion. A crash can leave a private orca-probe directory. Uninstall both `org.footsy.app.probe.test` and `org.footsy.app.probe` to clear the experiment.
+
+The streaming comparator assumes relative E, linear motion, explicit Orca layer comments and the tested OpenCreator macros. Add `--paired` only for the two-component ratio and gradient coupons. The strict check reports a mismatch even when asynchronous heat requests merely change order between different tools. It measures outer-wall area by nominal layer and physical tool, without certifying collisions, timing, safety or exact geometry. Never send test output to a printer.

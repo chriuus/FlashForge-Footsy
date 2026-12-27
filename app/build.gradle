@@ -24,6 +24,8 @@ android {
     kotlinOptions { jvmTarget = '17' }
     // The ARM64 Orca experiment is opt-in and excluded from normal builds.
     if (providers.gradleProperty("orcaProbe").orNull == "true") {
+        buildTypes.debug.applicationIdSuffix = ".probe"
+        sourceSets.debug.manifest.srcFile(rootProject.file("engine/AndroidManifest.xml"))
         sourceSets.debug.jniLibs.srcDir(rootProject.file("private/orca/jniLibs"))
         sourceSets.androidTest.java.srcDir(rootProject.file("engine/test"))
     }

@@ -10,7 +10,7 @@ The plate lists source slots referenced by the visible mesh, including recipe de
 
 ## Roadmap
 
-Footsy is moving to [OrcaStudio Android](https://github.com/BaIanced/OrcaStudio-Android) and its upstream OrcaSlicer engine. The existing section and wall views are frozen experiments. The next preview will use Orca's generated toolpaths. See the [developer-only engine test](engine/README.md).
+Footsy is moving to [OrcaStudio Android](https://github.com/BaIanced/OrcaStudio-Android) and its upstream OrcaSlicer engine. The [developer-only engine test](engine/README.md) sliced nine reviewed converted plates on Android, including painted models with mixed filaments and gradients. See [comparison results and limitations](docs/ENGINE.md#converted-3mf-experiments). Slicing directly from a MakerWorld download is still in development. The existing section and wall views are frozen experiments. The next preview will use Orca's generated toolpaths.
 
 - Convert compatible project settings while preserving geometry, paint, modifiers, plates and native mix recipes.
 - Validate the sliced prime tower footprint and implement OpenCreator bucket purging on supported hardware.

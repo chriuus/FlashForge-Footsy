@@ -4,11 +4,82 @@ package org.footsy.app
 import android.os.Bundle
 import android.test.InstrumentationTestCase
 import java.io.File
+import java.security.MessageDigest
+import java.util.zip.ZipFile
 import kotlin.system.measureTimeMillis
 
 /** Developer-only smoke test. The optional private reference must be staged separately. */
 class OrcaProbe : InstrumentationTestCase() {
-    private external fun slice(directory: String, reference: Boolean)
+    private external fun slice(directory: String, reference: Boolean, plate: Int, rows: Int, instances: Int)
+
+    fun testConvertedPlate() {
+        val cache = instrumentation.targetContext.cacheDir
+        val request = File(cache, "orca-test.txt")
+        if (!request.isFile) return
+        val (digest, number) = request.readText().trim().split(" ")
+        val job = File(cache, "orca-probe")
+        assertTrue(job.mkdir())
+        try {
+            val file = File(cache, "orca-test.3mf")
+            require(file.length() in 1L..(128L shl 20))
+            val copy = file.copyTo(File(job, "project.3mf"))
+            val sha = MessageDigest.getInstance("SHA-256")
+            copy.inputStream().use { stream ->
+                val buf = ByteArray(65536)
+                while (true) {
+                    val n = stream.read(buf)
+                    if (n == -1) break
+                    sha.update(buf, 0, n)
+                }
+            }
+            require(sha.digest().joinToString("") { "%02x".format(it) } == digest)
+            ZipFile(copy).use { zip ->
+                val allowed = setOf("[Content_Types].xml", "_rels/.rels", "3D/3dmodel.model",
+                    "3D/_rels/3dmodel.model.rels", "Metadata/project_settings.config",
+                    "Metadata/model_settings.config")
+                require(zip.entries().asSequence().all {
+                    it.name in allowed || it.name.matches(Regex("3D/Objects/[A-Za-z0-9_.-]+[.]model"))
+                })
+                require(allowed.all { zip.getEntry(it) != null })
+            }
+            val (rows, instances, mixes, sublayers) = inspectFixture(copy, job, number.toInt())
+            // Reclaim the independent validation mesh before the native slice.
+            System.gc()
+            System.loadLibrary("footsy_orca")
+            val elapsed = measureTimeMillis {
+                slice(job.absolutePath, false, number.toInt(), rows, instances)
+            }
+            val output = File(job, "plate.gcode")
+            require(output.length() in 1024L..(512L shl 20))
+            val footer = java.io.RandomAccessFile(output, "r").use {
+                val bytes = ByteArray(minOf(it.length(), 524288L).toInt())
+                it.seek(it.length() - bytes.size)
+                it.readFully(bytes)
+                bytes.decodeToString()
+            }
+            require("; CONFIG_BLOCK_START" in footer && "; CONFIG_BLOCK_END" in footer)
+            if (sublayers) require("; enable_mixed_color_sublayer = 1" in footer)
+            if (mixes > 0) require("; filament_mixed_components = " in footer)
+            require(output.renameTo(File(cache, "orca-test.gcode")))
+            report("Orca plate=$number ms=$elapsed bytes=" + File(cache, "orca-test.gcode").length())
+        } finally {
+            check(job.deleteRecursively())
+        }
+    }
+
+    private data class Fixture(val rows: Int, val instances: Int, val mixes: Int, val sublayers: Boolean)
+
+    private fun inspectFixture(copy: File, job: File, number: Int): Fixture {
+        val project = copy.inputStream().use { ProjectReader.inspect(it, job) }
+        require(!project.previewError && project.physical.size in 1..4)
+        val plate = project.plates.single { it.number == number }
+        report("Inspected rows=${project.rows.size} mixed=${project.mixes.size} " +
+            "gradients=${project.gradients} sublayers=${project.sublayers}")
+        return Fixture(project.rows.size, plate.objects.size, project.mixes.size, project.sublayers)
+    }
+
+    private fun report(message: String) =
+        instrumentation.sendStatus(2, Bundle().apply { putString("stream", message + "\n") })
 
     fun testCube() = runCube(false)
     fun testReference() = runCube(true)
@@ -21,7 +92,7 @@ class OrcaProbe : InstrumentationTestCase() {
         try {
             if (reference) File(cache, "orca-reference.json").copyTo(File(job, "reference.json"))
             System.loadLibrary("footsy_orca")
-            val elapsed = measureTimeMillis { slice(job.absolutePath, reference) }
+            val elapsed = measureTimeMillis { slice(job.absolutePath, reference, 0, 1, 1) }
             val gcode = File(job, "cube.gcode")
             assertTrue(gcode.length() in 10000L..16000000L)
             val lines = gcode.readLines()

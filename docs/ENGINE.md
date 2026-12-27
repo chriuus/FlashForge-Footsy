@@ -60,4 +60,30 @@ The second test used the trusted project settings of a previously converted sing
 
 The strict [comparison](../engine/compare.py) correctly fails for desktop versus phone. The config blocks differ in extruder metadata, flush arrays, nozzle temperature limits, fan speed, hardness, vitrification and ramming values. Matching seven numeric filament properties to the desktop output in an isolated control produced the same phone motions. This leaves profile resolution and version behavior to investigate. [Upstream cooling](https://github.com/OrcaSlicer/OrcaSlicer/blob/4dc0120bb59e1c38afa74cbd604cfc3a7ebab072/src/libslic3r/GCode/CoolingBuffer.cpp#L897-L926) estimates motion time with acceleration. [Desktop 2.5.4](https://github.com/OrcaSlicer/OrcaSlicer/blob/74449c731fb5ebcbb13dd950aa2016feef83a76c/src/libslic3r/GCode/CoolingBuffer.cpp) uses a different slowdown calculation. This is a candidate explanation for speed differences. A matching-version desktop control is still needed.
 
-The phone test did not slice user-supplied 3MF geometry, draw a sliced preview, verify all macros, prove thermal safety, connect to a printer or test printing. Four-tool mapping, prime tower, bin mode, mixed recipes, gradients, large-model memory, thermal behavior and cancellation remain open. The normal viewer remains independent of this test.
+## Converted 3MF experiments
+
+The next experiment used eight reviewed desktop conversions and nine plate slices. The phone imported the actual 3MF geometry, independently of the inspector mesh. The tested bridge uses Orca's native Bambu/Orca 3MF reader, process settings and machine templates. It rejects layer scripts and extra presets, verifies instance counts against the inspector and runs native build-volume and print validation. It uses the selected plate's instance IDs, the converter's 256 mm grid and the saved tower location. Only the tested two-plate layout has been verified. Arbitrary plate settings, exclusion zones, repeated IDs, non-printable copies and complex assemblies still need coverage.
+
+| Converted plate | Native slice time | Layers | Tool commands |
+| --- | ---: | ---: | ---: |
+| Single material | 0.15 s | 125 | 0 |
+| Multipart | 0.20 s | 125 | 0 |
+| Four solids | 0.32 s | 125 | 370 |
+| First of two plates | 0.38 s | 125 | 370 |
+| Second of two plates | 0.37 s | 125 | 370 |
+| 40/60 mix coupon | 0.34 s | 125 | 370 |
+| Gradient coupon | 0.35 s | 125 | 371 |
+| Painted model with three mixes and two gradients | 17.16 s, repeated at 17.37 s | 371 | 1,007 |
+| Painted model with 28 mixed definitions | 102.16 s | 774 | 3,081 |
+
+The times cover the native import, slice and G-code export on ARM64. They exclude Footsy inspection, USB transfer and desktop comparison. Neither the phone nor the converter contacted a printer. The normal viewer has no slicing entry point.
+
+Every slice matched the desktop reference in nominal layer heights, ordered tool IDs by layer, checked color and mapping fields, and prime tower extrusion bounds where enabled. Only T0 through T3 were selected. Each generated file retained its source conversion's filament colors, material types, mapping, nozzle setpoints and applicable recipe fields. The paired coupons matched all 122 measurable T0/T1 outer-wall sublayer ratios. The fixed coupon measured 40% for its first component. The custom gradient decreased from about 89.6% to 10.2% across those layers. Endpoints, direction, curve strings and per-part flags were preserved in the configuration.
+
+Comparing the two painted models by physical tool and nominal layer, the sum of absolute outer-wall area differences divided by total reference wall area was 0.273% and 0.050% respectively. This estimate weights XY segment length by reported layer height on outer and overhang walls. Local side-by-side projections showed similar color regions. They omit travel, infill and tower paths. This is not a measure of color accuracy on a real print.
+
+**Remaining differences.** The strict machine command comparison flagged changed ordering of M104 requests across tools on the four-solid, two-plate, paired and smaller painted projects. Command counts, each tool's M104/M109 sequence and the selected command sequence with M104 removed matched. This does not establish identical heating lead time or safe operation. The larger painted model matched all compared machine commands. Exact path identity, hardware routing, filament changes, purge behavior, thermal limits and bin mode require separate checks. The tower comparison measures the actual extrusion envelope only.
+
+**Memory and isolation.** During the first large slice, a second preview allocation of about 91 MB exhausted the Android managed heap in the shared app process. The instrumentation build now has its own application ID, no launcher and a separate cache. It drops preview references before slicing. A sampled process footprint during the successful export was about 1.7 GB PSS. That sample is not a measured peak. The viewer falls back to the color inspector if that direct buffer allocation fails. Other allocations and native crashes remain possible. Investigate OrcaStudio's segmented move storage, progress reporting, cancellation and a dedicated production worker before enabling user files.
+
+**Next milestone.** Port the desktop sanitizer and trusted target resolution to the phone, with an independent recipe and tool audit before slicing. Bind the Orca scene and sliced preview to the UI. The current test runner explicitly requires a reviewed conversion. Raw MakerWorld downloads, live spool mapping and the Pro variant are outside this test.
