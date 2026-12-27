@@ -12,6 +12,8 @@ Keep this file current when a product decision changes. Move implemented feature
 | Simple and Advanced | Simple mode starts from the author's profile, shows changes and offers a short route to the preview. Advanced exposes compatible Orca process, filament, placement and purge controls progressively. Both modes use one project and the same checks. |
 | Signed-in MakerWorld | Use a browser-backed tab and Open / Share to Footsy. Keep the session in the browser. Test link handling and file handoff across Android browsers. Local files should work without an account. |
 | Preserve the original | Edit a working copy. Save as a new project with a distinct name. Preserve undo and reset. Recoloring, editing recipes and adding text are future features. Keep the user's download available for comparison. |
+| Slicing in a disposable process | Orca runs one job at a time in its own process with progress and cancel. A crash or low memory ends the job and leaves the project open. Results belong to one plate and tool choice and are marked stale when either changes. The app identity is shared, so this is containment, not a sandbox. |
+| Rows follow tools | A color is written on the project row of its chosen tool because Orca derives T numbers from rows. Recording the choice only in filament_map had no effect. |
 | Open development | Keep code and shareable fixtures in Git. Keep account data, machine addresses, private projects and signing material local. Maintain a separate desktop converter throughout. |
 
 ## The intended phone workflow

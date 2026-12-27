@@ -1,7 +1,12 @@
-// Test-only, source-built Orca. No script runner, plugin host or printer interface.
+// Source-built Orca for the test harness and the opt-in in-app slicer.
+// No script runner, plugin host or printer interface.
 // Based on the slicing sequence in OrcaStudio Android's OrcaEngine.cpp (AGPL-3.0).
 #include <jni.h>
+#include <atomic>
+#include <fstream>
+#include <mutex>
 #include <stdexcept>
+#include <nlohmann/json.hpp>
 #include "libslic3r/BuildVolume.hpp"
 #include "libslic3r/GCode/GCodeProcessor.hpp"
 #include "libslic3r/Model.hpp"
@@ -83,7 +88,89 @@ static int load_project(const std::string &dir, int number, int expected, Model 
     return expected;
 }
 
-static void slice_job(const std::string &dir, bool reference, int plate, int expected, int instances)
+// One job per process. The app polls progress, so no JNI calls come from Orca's worker threads.
+struct Job {
+    std::mutex mutex;
+    Print *running = nullptr;
+    std::string status;
+    std::atomic<int> percent{0};
+    std::atomic<bool> canceled{false};
+
+    void attach(Print *print) {
+        std::lock_guard<std::mutex> lock(mutex);
+        running = print;
+        if (print && canceled) print->cancel();
+    }
+    void cancel() {
+        std::lock_guard<std::mutex> lock(mutex);
+        canceled = true;
+        if (running) running->cancel();
+    }
+};
+static Job app_job;
+
+struct Attach {
+    Job *job;
+    Attach(Job *j, Print *p) : job(j) { if (job) job->attach(p); }
+    ~Attach() { if (job) job->attach(nullptr); }
+};
+
+// Counts what the written file really commands, independently of the settings.
+static nlohmann::json scan(const std::string &path)
+{
+    std::ifstream in(path);
+    std::string line;
+    size_t layers = 0, changes = 0, heats = 0;
+    std::set<int> tools;
+    while (std::getline(in, line)) {
+        if (line.rfind(";LAYER_CHANGE", 0) == 0) ++layers;
+        else if (line.size() > 1 && line[0] == 'T' && std::isdigit((unsigned char)line[1])) {
+            ++changes;
+            tools.insert(std::atoi(line.c_str() + 1));
+        } else if (line.rfind("M104 ", 0) == 0 || line.rfind("M109 ", 0) == 0) {
+            const size_t s = line.find(" S");
+            if (s != std::string::npos && std::atof(line.c_str() + s + 2) > 0) ++heats;
+        }
+    }
+    if (!in.eof()) throw std::runtime_error("Could not read the sliced file");
+    return {{"layers", layers}, {"tool_commands", changes}, {"tools", tools}, {"heat_commands", heats}};
+}
+
+static std::string describe(const std::string &path, const DynamicPrintConfig &config, int rows,
+                            const GCodeProcessorResult &result, const std::vector<StringObjectException> &warnings)
+{
+    nlohmann::json out = scan(path);
+    const auto &stats = result.print_statistics;
+    out["seconds"] = stats.modes[size_t(PrintEstimatedStatistics::ETimeMode::Normal)].time;
+    auto grams = [&](const std::map<size_t, double> &volumes, int i) {
+        auto it = volumes.find(size_t(i));
+        return it == volumes.end() ? 0. : it->second * config.option<ConfigOptionFloats>("filament_density")->get_at(i) / 1000.;
+    };
+    out["filaments"] = nlohmann::json::array();
+    for (int i = 0; i < rows; ++i) {
+        const double total = grams(stats.total_volumes_per_extruder, i);
+        if (total > 0)
+            out["filaments"].push_back({{"row", i + 1}, {"grams", total},
+                {"tower", grams(stats.wipe_tower_volumes_per_extruder, i)},
+                {"support", grams(stats.support_volumes_per_extruder, i)}});
+    }
+    // Purge, skirt, brim and support are not the first model color.
+    for (const auto &move : result.moves) {
+        const auto role = move.extrusion_role;
+        if (move.type == EMoveType::Extrude && role != erNone && (role < erSkirt)) {
+            out["first_model_row"] = int(move.extruder_id) + 1;
+            break;
+        }
+    }
+    out["outside"] = result.toolpath_outside;
+    out["collision"] = bool(result.conflict_result);
+    out["warnings"] = nlohmann::json::array();
+    for (const auto &w : warnings) out["warnings"].push_back(w.string);
+    return out.dump();
+}
+
+static std::string slice_job(const std::string &dir, bool reference, int plate, int expected, int instances,
+                             Job *job = nullptr)
 {
     set_logging_level(1);
     set_resources_dir(dir);
@@ -145,6 +232,13 @@ static void slice_job(const std::string &dir, bool reference, int plate, int exp
         throw std::runtime_error("Missing or misplaced instance");
     auto storage = std::make_unique<Print>();
     Print &print = *storage;
+    if (job)
+        print.set_status_callback([job](const PrintBase::SlicingStatus &s) {
+            if (s.percent < 0) return;
+            std::lock_guard<std::mutex> lock(job->mutex);
+            job->percent = std::max(job->percent.load(), std::min(s.percent, 100));
+            job->status = s.text;
+        });
     print.set_machine(Machine::from_bambu_flag(false));
     print.apply(model, config);
     print.set_check_multi_filaments_compatibility(true);
@@ -157,12 +251,23 @@ static void slice_job(const std::string &dir, bool reference, int plate, int exp
     Model::setExtruderParams(config, rows);
     Model::setPrintSpeedTable(config, print.config());
     GCodeProcessorResult result;
-    print.process();
-    print.export_gcode(dir + (plate ? "/plate.gcode" : "/cube.gcode"), &result);
+    // Attached after apply(), which resets the cancel flag. An earlier request is replayed here.
+    Attach attached(job, &print);
+    const std::string output = dir + (plate ? "/plate.gcode" : "/cube.gcode");
+    try {
+        print.process();
+        print.export_gcode(output, &result);
+    } catch (const SlicingErrors &errors) {
+        throw std::runtime_error(print.slicing_errors_message(errors));
+    }
+    if (job && job->canceled)
+        throw CanceledException();
     if (result.moves.empty())
         throw std::runtime_error("No preview moves");
-    if (!warnings.empty())
+    // The regression harness is strict. The app shows warnings to the user.
+    if (!job && !warnings.empty())
         throw std::runtime_error(warnings.front().string);
+    return job ? describe(output, config, rows, result, warnings) : std::string();
 }
 
 extern "C" JNIEXPORT void JNICALL
@@ -179,4 +284,38 @@ Java_org_footsy_app_OrcaProbe_slice(JNIEnv *env, jobject, jstring folder, jboole
         env->ThrowNew(env->FindClass("java/lang/IllegalStateException"), "Native Orca error");
     }
     env->ReleaseStringUTFChars(folder, path);
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_org_footsy_app_SliceEngine_run(JNIEnv *env, jobject, jstring folder, jint plate, jint rows, jint instances)
+{
+    const char *path = env->GetStringUTFChars(folder, nullptr);
+    if (!path) return nullptr;
+    const std::string dir = path;
+    env->ReleaseStringUTFChars(folder, path);
+    std::string report;
+    try {
+        if (plate < 1) throw std::runtime_error("Choose a plate");
+        report = slice_job(dir, false, plate, rows, instances, &app_job);
+    } catch (const CanceledException &) {
+        env->ThrowNew(env->FindClass("java/util/concurrent/CancellationException"), "Slicing canceled");
+        return nullptr;
+    } catch (const std::exception &e) {
+        env->ThrowNew(env->FindClass("java/lang/IllegalStateException"), e.what());
+        return nullptr;
+    } catch (...) {
+        env->ThrowNew(env->FindClass("java/lang/IllegalStateException"), "Native Orca error");
+        return nullptr;
+    }
+    return env->NewStringUTF(report.c_str());
+}
+
+extern "C" JNIEXPORT void JNICALL Java_org_footsy_app_SliceEngine_cancel(JNIEnv *, jobject) { app_job.cancel(); }
+
+extern "C" JNIEXPORT jint JNICALL Java_org_footsy_app_SliceEngine_percent(JNIEnv *, jobject) { return app_job.percent; }
+
+extern "C" JNIEXPORT jstring JNICALL Java_org_footsy_app_SliceEngine_status(JNIEnv *env, jobject)
+{
+    std::lock_guard<std::mutex> lock(app_job.mutex);
+    return env->NewStringUTF(app_job.status.c_str());
 }

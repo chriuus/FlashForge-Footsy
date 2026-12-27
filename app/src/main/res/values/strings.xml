@@ -26,4 +26,6 @@
     <string name="note_bin">Bin preview only. A fitted bucket and firmware setup are required. No print settings have changed.</string>
     <string name="select_plate">Change selection · %1$s</string>
     <string name="save_plate">Save plate %1$d copy</string>
+    <string name="slice_plate">Slice plate</string>
+    <string name="cancel_slice">Cancel slicing</string>
 </resources>

@@ -11,5 +11,7 @@
                 <category android:name="android.intent.category.LAUNCHER"/>
             </intent-filter>
         </activity>
+        <!-- Disposable process for the optional engine. Inert when the library is not packaged. -->
+        <service android:name=".SliceService" android:exported="false" android:process=":slicer"/>
     </application>
 </manifest>

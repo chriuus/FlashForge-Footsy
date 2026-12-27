@@ -1,0 +1,169 @@
+@file:Suppress("DEPRECATION")
+package org.footsy.app
+
+import android.content.ContentValues
+import android.net.Uri
+import android.os.SystemClock
+import android.provider.MediaStore
+import android.test.InstrumentationTestCase
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
+
+/** Generated cubes through the same service the button uses. Skipped without the local ARM64 engine. */
+class SliceTest : InstrumentationTestCase() {
+    private val context get() = instrumentation.targetContext
+
+    private fun cube(id: Int, x: Int, size: Int, width: Int) = buildString {
+        append("<object id=\"$id\"><mesh><vertices>")
+        for (z in listOf(0, size)) for ((dx, dy) in listOf(0 to 0, width to 0, width to size, 0 to size))
+            append("<vertex x=\"${x + dx}\" y=\"${100 + dy}\" z=\"$z\"/>")
+        append("</vertices><triangles>")
+        for (t in listOf("0 2 1", "0 3 2", "4 5 6", "4 6 7", "0 1 5", "0 5 4", "1 2 6", "1 6 5", "2 3 7", "2 7 6", "3 0 4", "3 4 7")) {
+            val (a, b, c) = t.split(" ")
+            append("<triangle v1=\"$a\" v2=\"$b\" v3=\"$c\"/>")
+        }
+        append("</triangles></mesh></object>")
+    }
+
+    private fun withUri(write: (java.io.OutputStream) -> Unit, block: (Project, CreatorExport) -> Unit) {
+        val resolver = context.contentResolver
+        val uri: Uri = requireNotNull(resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, ContentValues().apply {
+            put(MediaStore.MediaColumns.IS_PENDING, 1)
+            put(MediaStore.MediaColumns.DISPLAY_NAME, "Footsy-test-" + System.nanoTime() + ".3mf")
+            put(MediaStore.MediaColumns.MIME_TYPE, "model/3mf")
+        }))
+        try {
+            resolver.openOutputStream(uri)!!.use(write)
+            val (project, export) = CreatorExport.inspect(context, uri)
+            block(project, requireNotNull(export))
+        } finally {
+            clear()
+            assertEquals(1, resolver.delete(uri, null, null))
+        }
+    }
+
+    private fun withProject(colors: Int, size: Int = 10, layer: String = "0.2", block: (Project, CreatorExport) -> Unit) {
+        withUri({ out ->
+            ZipOutputStream(out).use { zip ->
+                fun entry(path: String, value: String) {
+                    zip.putNextEntry(ZipEntry(path)); zip.write(value.toByteArray()); zip.closeEntry()
+                }
+                val ids = 1..colors
+                entry("Metadata/project_settings.config", """{"filament_type":[${ids.joinToString { "\"PLA\"" }}],
+                    "filament_colour":[${ids.joinToString { "\"#11223$it\"" }}],"layer_height":"$layer"}""")
+                entry("3D/3dmodel.model", "<model><resources>" + ids.joinToString("") { cube(it, 60 + 40 * it, size, size / it) } +
+                    "</resources><build>" + ids.joinToString("") { "<item objectid=\"$it\"/>" } + "</build></model>")
+                entry("Metadata/model_settings.config", "<config>" + ids.joinToString("") {
+                    "<object id=\"$it\"><metadata key=\"extruder\" value=\"$it\"/></object>" } +
+                    "<plate><metadata key=\"plater_id\" value=\"1\"/>" + ids.joinToString("") {
+                    """<model_instance><metadata key="object_id" value="$it"/><metadata key="instance_id" value="0"/>
+                       <metadata key="identify_id" value="${it + 10}"/></model_instance>""" } + "</plate></config>")
+            }
+        }, block)
+    }
+
+    private fun clear() = instrumentation.runOnMainSync { SliceJobs.clear(context) }
+    private fun cancel() = instrumentation.runOnMainSync { SliceJobs.cancel() }
+
+    private fun start(project: Project, export: CreatorExport, vararg tools: Int) = instrumentation.runOnMainSync {
+        SliceJobs.start(context, SliceJobs.Input(export, project, null, 1, tools.toList()))
+    }
+
+    private fun await(seconds: Int = 90): SliceJobs.State {
+        val end = SystemClock.uptimeMillis() + seconds * 1000
+        while (SliceJobs.working) {
+            check(SystemClock.uptimeMillis() < end) { "Timed out" }
+            SystemClock.sleep(50)
+        }
+        return SliceJobs.state!!
+    }
+
+    private fun slice(project: Project, export: CreatorExport, vararg tools: Int): SliceReport {
+        start(project, export, *tools)
+        val state = await()
+        assertTrue(state.toString(), state is SliceJobs.Done)
+        return (state as SliceJobs.Done).report
+    }
+
+    fun testChosenToolsReachTheSlicedFile() {
+        if (!SliceEngine.available(context)) return
+        withProject(2) { project, export ->
+            for (tools in listOf(intArrayOf(1, 2), intArrayOf(2, 1), intArrayOf(4, 2), intArrayOf(3, 4))) {
+                val r = slice(project, export, *tools)
+                assertEquals(50, r.layers)
+                assertEquals("tools ${tools.toList()}", tools.map { it - 1 }.toSet(), r.tools)
+                // The first color is a wider block, so a swapped assignment is visible in the weights.
+                val model = r.uses.associate { it.row to it.grams - it.tower }
+                assertEquals("tools ${tools.toList()}", tools.toSet(), model.keys)
+                assertTrue("tools ${tools.toList()} $model", model.getValue(tools[0]) > model.getValue(tools[1]))
+                assertTrue(r.heatCommands > 0 && !r.outside && !r.collision && r.seconds > 0)
+            }
+        }
+    }
+
+    fun testSingleColorOnEachTool() {
+        if (!SliceEngine.available(context)) return
+        withProject(1) { project, export ->
+            for (tool in 1..4) assertEquals(listOf(tool), slice(project, export, tool).uses.map { it.row })
+        }
+    }
+
+    fun testCancelThenSliceAgain() {
+        if (!SliceEngine.available(context)) return
+        // Fine layers keep the job alive long enough to interrupt it.
+        withProject(4, 38, "0.05") { project, export ->
+            start(project, export, 1, 2, 3, 4)
+            val end = SystemClock.uptimeMillis() + 30000
+            while (((SliceJobs.state as? SliceJobs.Working)?.percent ?: 100) == 0 && SystemClock.uptimeMillis() < end)
+                SystemClock.sleep(10)
+            cancel()
+            val before = SystemClock.uptimeMillis()
+            assertEquals(SliceJobs.Canceled, await(6))
+            android.util.Log.i("FootsyTest", "cancel ms=" + (SystemClock.uptimeMillis() - before))
+            assertTrue(SliceJobs.root(context).list().orEmpty().isEmpty())
+            val began = SystemClock.uptimeMillis()
+            assertTrue(slice(project, export, 1, 2, 3, 4).layers > 700)
+            android.util.Log.i("FootsyTest", "full slice ms=" + (SystemClock.uptimeMillis() - began))
+        }
+    }
+
+    fun testSlicerCrashIsContained() {
+        if (!SliceEngine.available(context)) return
+        withProject(4, 38, "0.05") { project, export ->
+            start(project, export, 1, 2, 3, 4)
+            val end = SystemClock.uptimeMillis() + 30000
+            while (((SliceJobs.state as? SliceJobs.Working)?.percent ?: 100) == 0 && SystemClock.uptimeMillis() < end)
+                SystemClock.sleep(10)
+            val manager = context.getSystemService(android.app.ActivityManager::class.java)
+            val slicer = manager.runningAppProcesses.single { it.processName.endsWith(":slicer") }
+            assertTrue(slicer.pid != android.os.Process.myPid())
+            android.os.Process.killProcess(slicer.pid)
+            assertTrue(await(6) is SliceJobs.Failed)
+            assertTrue(SliceJobs.root(context).list().orEmpty().isEmpty())
+            assertTrue(slice(project, export, 1, 2, 3, 4).layers > 700)
+        }
+    }
+
+    /** Optional private model staged as cache/slice-fixture.3mf. Reverses the tools to prove the assignment. */
+    fun testStagedModel() {
+        val staged = java.io.File(context.cacheDir, "slice-fixture.3mf")
+        if (!SliceEngine.available(context) || !staged.exists()) return
+        withUri({ out -> staged.inputStream().use { it.copyTo(out) } }) { project, export ->
+            val n = export.slots.size
+            val began = SystemClock.uptimeMillis()
+            start(project, export, *IntArray(n) { n - it })
+            val state = await(400)
+            assertTrue(state.toString(), state is SliceJobs.Done)
+            val turned = (state as SliceJobs.Done).report
+            // Left for the offline path comparison. The harness removes it.
+            state.gcode.copyTo(java.io.File(context.cacheDir, "slice-fixture.gcode"), true)
+            val line = { r: SliceReport -> "layers=${r.layers} tools=${r.tools} commands=${r.toolCommands} first=${r.firstRow} " +
+                "time=${r.time} grams=${r.uses.map { it.row to "%.2f".format(it.grams) }} outside=${r.outside} " +
+                "collision=${r.collision} warnings=${r.warnings.size}" }
+            instrumentation.sendStatus(2, android.os.Bundle().apply {
+                putString("stream", "\nTurned ${line(turned)} ms=${SystemClock.uptimeMillis() - began}\n")
+            })
+            assertEquals((0 until n).toSet(), turned.tools)
+        }
+    }
+}

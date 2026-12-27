@@ -40,6 +40,10 @@ docker stop footsy-orca-arm64
 
 Keep the build volume for incremental compiles. For an unchanged source tree, restart the container and repeat core.sh after editing probe.cpp. Use a clean volume for changes to the preparation scripts. Never install a downloaded engine binary.
 
+## Use the engine in the app
+
+Add `-PlocalSlicer=true` together with `-PlocalCreator=true`, without `orcaProbe`, to package the library in the normal local APK. The same probe.cpp exports the in-app entry points with polled progress and cancellation. `SliceTest` covers tool assignments, cancel, a killed slicer process and an optional model staged as `cache/slice-fixture.3mf`. Do not distribute this APK.
+
 ## Test locally
 
 Install the two resulting debug APKs on the chosen test device. Run the generated fixture with the device serial set locally in ANDROID_SERIAL.

@@ -4,17 +4,19 @@ FlashForge Footsy is an independent Android app for inspecting the colors in Bam
 
 ## What works today
 
-**0.5.1-dev** previews larger meshes and supports separate plate exports in local builds with reviewed Creator 5 profiles. Select a local 3MF up to 128 MiB. Footsy opens supported geometry in a temporary layout editor on a 256 mm Creator 5 bed. The filament inspector shows physical definitions, fixed mixes, gradient direction, per-part flags and mixed sublayer status. The app requests no Android permissions.
+**0.6.0-dev** slices converted plates on an ARM64 phone in local builds that include the source-built Orca engine. The public build remains an offline inspector. Footsy previews larger meshes and supports separate plate exports in local builds with reviewed Creator 5 profiles. Select a local 3MF up to 128 MiB. Footsy opens supported geometry in a temporary layout editor on a 256 mm Creator 5 bed. The filament inspector shows physical definitions, fixed mixes, gradient direction, per-part flags and mixed sublayer status. The app requests no Android permissions.
 
-The plate lists source slots referenced by the visible mesh, including recipe dependencies. Filaments lists all definitions, including unused colors. In a profile-enabled build, choose the physical tools under **Filaments** and tap **Save Creator 5 copy**. For projects with more than four colors across plates, use **Next plate** and then **Filaments**. If the combined project needs more than four tools, save one plate at a time. **Change selection** shows the tool count for each plate. Look in **Downloads/Footsy**. The export uses the original placements and a fitted tower. Preview moves and bin mode remain temporary. Verify the copy in Orca before printing. See [conversion setup and limitations](docs/CONVERSION.md).
+The plate lists source slots referenced by the visible mesh, including recipe dependencies. Filaments lists all definitions, including unused colors. In a profile-enabled build, choose the physical tools under **Filaments** and tap **Save Creator 5 copy**. For projects with more than four colors across plates, use **Next plate** and then **Filaments**. If the combined project needs more than four tools, save one plate at a time. **Change selection** shows the tool count for each plate. Look in **Downloads/Footsy**. The export uses the original placements and a fitted tower. Preview moves and bin mode remain temporary. Verify the copy in Orca before printing.
+
+With the local engine, **Slice plate** appears below the save button. It converts the selected plate, runs Orca in a separate process with progress and **Cancel slicing**, and reports time, layers, filament per tool, tool selections and warnings. The sliced file stays private to the app. There is no layer viewer, export or printing yet. See [conversion setup and limitations](docs/CONVERSION.md).
 
 ## Roadmap
 
-Footsy is moving to [OrcaStudio Android](https://github.com/BaIanced/OrcaStudio-Android) and its upstream OrcaSlicer engine. The [developer-only engine test](engine/README.md) sliced nine reviewed converted plates on Android, including painted models with mixed filaments and gradients. See [comparison results and limitations](docs/ENGINE.md#converted-3mf-experiments). Slicing directly from a MakerWorld download is still in development. The existing section and wall views are frozen experiments. The next preview will use Orca's generated toolpaths.
+Footsy is moving to [OrcaStudio Android](https://github.com/BaIanced/OrcaStudio-Android) and its upstream OrcaSlicer engine. The [developer-only engine test](engine/README.md) sliced nine reviewed converted plates on Android, including painted models with mixed filaments and gradients. See [comparison results and limitations](docs/ENGINE.md#converted-3mf-experiments). The existing section and wall views are frozen experiments. The next preview will use Orca's generated toolpaths.
 
 - Convert compatible project settings while preserving geometry, paint, modifiers, plates and native mix recipes.
 - Validate the sliced prime tower footprint and implement OpenCreator bucket purging on supported hardware.
-- Slice on the phone, preview actual layers and check assignments against loaded spools before confirming a print.
+- Preview the actual sliced layers and check assignments against loaded spools before confirming a print.
 
 These features are planned. Neither printer has been validated with the Android app yet.
 

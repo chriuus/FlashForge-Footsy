@@ -14,14 +14,14 @@ import kotlin.math.roundToInt
 
 class MainActivity : Activity() {
     private val worker = Executors.newSingleThreadExecutor()
-    private val mint = Color.parseColor("#74ECD0")
+    internal val mint = Color.parseColor("#74ECD0")
     private val soft = Color.parseColor("#B4C9CB")
     private lateinit var body: LinearLayout
     private lateinit var open: Button
     private lateinit var inspector: ScrollView
     private var viewport: PlateView? = null
     private var unregisterBack: (() -> Unit)? = null
-    private fun dp(n: Int) = (n * resources.displayMetrics.density).roundToInt()
+    internal fun dp(n: Int) = (n * resources.displayMetrics.density).roundToInt()
     private fun loading(message: Int) = LinearLayout(this).apply {
         orientation = LinearLayout.HORIZONTAL
         gravity = Gravity.CENTER
@@ -39,19 +39,22 @@ class MainActivity : Activity() {
             textSize = 16f
         })
     }
-    private fun shape(color: Int, radius: Int) = GradientDrawable().apply {
+    internal fun shape(color: Int, radius: Int) = GradientDrawable().apply {
         setColor(color)
         cornerRadius = dp(radius).toFloat()
     }
-    private fun LinearLayout.label(value: String, size: Int = 15, ink: Int = soft, bold: Boolean = false) {
-        addView(TextView(context).apply {
+    internal fun LinearLayout.label(value: String, size: Int = 15, ink: Int = soft, bold: Boolean = false) =
+        TextView(context).apply {
             text = value
             textSize = size.toFloat()
             setTextColor(ink)
             if (bold) setTypeface(typeface, Typeface.BOLD)
             setPadding(0, dp(5), 0, dp(5))
-        })
-    }
+        }.also { addView(it) }
+
+    /** Inputs stay fixed while the engine works on them. */
+    private var lock: ((Boolean) -> Unit)? = null
+    internal fun slicing(active: Boolean) { lock?.invoke(active) }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -91,11 +94,14 @@ class MainActivity : Activity() {
             addView(body)
             label(if (CreatorExport.available(context)) "Offline  ·  Save a Creator 5 copy from Filaments  ·  128 MiB limit"
                 else "Offline preview build  ·  Read only  ·  128 MiB limit", 13)
-            label("Layout changes stay in memory. Slicing and printing are unavailable.", 13)
+            label("Layout changes stay in memory. " +
+                if (SliceEngine.available(context)) "Printing is unavailable." else "Slicing and printing are unavailable.", 13)
         }
         scroll.addView(page)
         inspector = scroll
         setContentView(inspector)
+        // Output left behind by an earlier process that was killed.
+        if (SliceJobs.input == null) SliceJobs.clear(this)
         (lastNonConfigurationInstance as? Session)?.let { (project, export) ->
             conversion = export
             render(project)
@@ -122,6 +128,8 @@ class MainActivity : Activity() {
         open.isEnabled = false
         displayed = null
         conversion = null
+        SliceJobs.clear(this)
+        lock = null
         body.removeAllViews()
         body.addView(loading(R.string.opening_project))
         inspector.scrollTo(0,0)
@@ -223,6 +231,7 @@ class MainActivity : Activity() {
         label("${export.slots.size}/4 tools  ·  ${export.selected.mixes} mixes  ·  ${export.message}",15,mint)
         label("Match each source color to its loaded tool. Choosing an occupied tool swaps the assignments.",14)
         val choices = mutableListOf<Button>()
+        val slicer = if (SliceEngine.available(context)) SlicePanel(this@MainActivity, project, export) else null
         fun refresh() = choices.forEachIndexed { i, b -> b.text = getString(R.string.choose_tool,export.tools[i]) }
         export.slots.forEachIndexed { index, row ->
             val line = LinearLayout(context).apply {
@@ -245,6 +254,7 @@ class MainActivity : Activity() {
                                 if (other >= 0) export.tools[other] = export.tools[index]
                                 export.tools[index] = selected+1
                                 refresh()
+                                slicer?.refresh()
                                 dialog.dismiss()
                             }.show()
                     }
@@ -290,6 +300,14 @@ class MainActivity : Activity() {
         }
         addView(save,LinearLayout.LayoutParams(-1,dp(52)).apply { setMargins(0,dp(8),0,dp(8)) })
         addView(status)
+        slicer?.let {
+            lock = { active -> (choices + listOfNotNull(selector, save)).forEach {
+                it.isEnabled = !active
+                it.alpha = if (active) .5f else 1f
+            } }
+            addView(it)
+            it.refresh()
+        }
     }
 
     private fun closePlate() {
