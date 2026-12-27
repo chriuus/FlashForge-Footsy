@@ -95,7 +95,7 @@ class MainActivity : Activity() {
             label(if (CreatorExport.available(context)) "Your files stay on this phone  ·  128 MiB limit"
                 else "Preview build  ·  Read only  ·  128 MiB limit", 13)
             label("The original file is never changed. " +
-                if (SliceEngine.available(context)) "Printing is unavailable." else "Slicing and printing are unavailable.", 13)
+                if (SliceEngine.available(context)) "Footsy starts a print only after you confirm it." else "Slicing and printing are unavailable.", 13)
         }
         scroll.addView(page)
         inspector = scroll
@@ -510,6 +510,20 @@ class MainActivity : Activity() {
         if (spools.isEmpty()) remove("loaded") else putString("loaded",spools.entries.joinToString(" ") { (tool, s) ->
             "$tool=" + listOfNotNull(s.hex.orEmpty(),s.material,s.brand,s.profile).joinToString(",") { android.net.Uri.encode(it,"#") } })
     }.apply()
+    /** Runs with the saved printer address, and asks for it first when there is none. */
+    internal fun printer(then: (String) -> Unit) {
+        address?.let(then) ?: askPrinter { address?.let(then) }
+    }
+    /** Remember freshly read spools, with colors and profiles the user picked by hand. */
+    internal fun remember(spools: Map<Int, Spool>): Map<Int, Spool> {
+        val before = onPrinter()
+        // Keep a color entered by hand when the printer only knows that something is loaded.
+        return spools.mapValues { (tool, s) -> (if (s.hex == null) s.copy(hex = before[tool]?.hex) else s)
+            .let { if (it.like(before[tool])) it.copy(profile = before[tool]!!.profile) else it } }.also {
+            saveLoaded(it)
+            readAt = System.currentTimeMillis()
+        }
+    }
     private fun onPrinter(): Map<Int, Spool> = runCatching {
         getPreferences(MODE_PRIVATE).getString("loaded",null)!!.split(' ').associate {
             val value = it.substringAfter('=').split(',').map(android.net.Uri::decode)
@@ -545,12 +559,8 @@ class MainActivity : Activity() {
             runOnUiThread {
                 if (isDestroyed || isFinishing) return@runOnUiThread
                 result.onSuccess { (clean, spools) ->
-                    val before = onPrinter()
-                    // Keep a color entered by hand when the printer only knows that something is loaded.
-                    saveLoaded(spools.mapValues { (tool, s) -> (if (s.hex == null) s.copy(hex = before[tool]?.hex) else s)
-                        .let { if (it.like(before[tool])) it.copy(profile = before[tool]!!.profile) else it } })
+                    remember(spools)
                     getPreferences(MODE_PRIVATE).edit().putString("printer",clean).apply()
-                    readAt = System.currentTimeMillis()
                 }
                 done(result.exceptionOrNull()?.let { it as? PrinterProblem ?: PrinterProblem("Couldn’t read the printer.") })
             }
@@ -566,7 +576,7 @@ class MainActivity : Activity() {
             setSelection(text.length)
         }
         android.app.AlertDialog.Builder(this).setTitle("Your printer’s address")
-            .setMessage("The address you open in a browser for Fluidd or Mainsail. Footsy only reads which spools are loaded. It stays on this phone.")
+            .setMessage("The address you open in a browser for Fluidd or Mainsail. Footsy reads which spools are loaded, and sends a sliced file only when you tap Send to printer. The address stays on this phone.")
             .setView(inset(field)).setNegativeButton("Cancel",null).setPositiveButton("Read spools") { _, _ -> readNow(field.text.toString(),then) }.show()
     }
 

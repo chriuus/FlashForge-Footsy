@@ -30,6 +30,12 @@ internal object SliceJobs {
         val printable get() = check.passed && !report.outside && !report.collision
         /** Where the user saved this slice, once they did. */
         var saved: String? = null
+        /** The upload of exactly this file, and what became of it. Main thread only, like the rest. */
+        var sent: Sent? = null
+        var sending: Int? = null
+        var asking = false
+        /** Text about a start that was sent. After that Footsy offers no second one. */
+        var begun: String? = null
     }
     data class Failed(val message: String) : State
     object Canceled : State
@@ -174,6 +180,15 @@ internal object SliceJobs {
         state = null
         root(context.applicationContext).deleteRecursively()
     }
+
+    /** Work with the printer for a finished slice. It outlives the screen, and its result returns on the main thread. */
+    fun <T> withPrinter(address: String, work: (PrinterLink) -> T, done: (Result<T>) -> Unit) {
+        thread(name = "printer-send") {
+            val result = runCatching { work(PrinterLink(address)) }
+            Handler(Looper.getMainLooper()).post { done(result) }
+        }
+    }
+    fun changed() { listener?.invoke() }
 
     private fun update(next: State) {
         state = next

@@ -1,0 +1,175 @@
+package org.footsy.app
+
+import org.junit.Assert.*
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import java.io.File
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.security.MessageDigest
+import kotlin.concurrent.thread
+
+/** Upload and start against a pretend printer. No test ever talks to a real one. */
+class PrinterSendTest {
+    @get:Rule val folder = TemporaryFolder()
+    private val name = "Footsy-Plate-1-0102-030405.gcode"
+
+    private class Request(val line: String, val headers: String, val body: ByteArray)
+
+    /** Speaks enough of Moonraker to upload, look and start. Null as an answer drops the connection. */
+    private inner class Fake(val link: ServerSocket) {
+        val seen: MutableList<Request> = java.util.Collections.synchronizedList(mutableListOf<Request>())
+        var printer = "ready"; var job = "standby"; var idle = "Idle"
+        var size = -1L; var modified = 1000.5
+        var flags = "\"print_started\":false,\"print_queued\":false"
+        var upload: (Request) -> Pair<Int, String>? = { r ->
+            val text = r.body.toString(Charsets.ISO_8859_1)
+            size = (text.substringAfter("octet-stream\r\n\r\n").substringBeforeLast("\r\n--footsy-")).length.toLong()
+            201 to """{"item":{"path":"$name","root":"gcodes","size":$size,"modified":$modified},$flags,"action":"create_file"}"""
+        }
+        var start: () -> Pair<Int, String>? = { 200 to """{"result":"ok"}""" }
+        val posts get() = seen.filter { it.line.startsWith("POST") }
+
+        private fun answer(r: Request): Pair<Int, String>? = when {
+            r.line.startsWith("POST /server/files/upload ") -> upload(r)
+            r.line.startsWith("POST /printer/print/start ") -> start()
+            r.line.startsWith("GET /server/files/metadata?filename=$name ") ->
+                if (size < 0) 404 to "{}" else 200 to """{"result":{"size":$size,"modified":$modified,"filename":"$name"}}"""
+            r.line.startsWith("GET /printer/objects/query?webhooks&print_stats&idle_timeout ") ->
+                200 to """{"result":{"status":{"webhooks":{"state":"$printer"},"print_stats":{"state":"$job"},"idle_timeout":{"state":"$idle"}}}}"""
+            else -> 500 to "{}"
+        }
+
+        fun serve() {
+            while (true) {
+                val socket = runCatching { link.accept() }.getOrNull() ?: return
+                socket.use {
+                    val input = it.getInputStream().buffered()
+                    fun line(): String { val b = StringBuilder(); while (true) { val c = input.read(); if (c < 0 || c == 10) return b.trim().toString(); b.append(c.toChar()) } }
+                    val first = line()
+                    if (first.isEmpty()) return@use
+                    val headers = generateSequence { line().ifEmpty { null } }.joinToString("\n")
+                    val length = Regex("(?i)content-length: (\\d+)").find(headers)?.groupValues?.get(1)?.toInt() ?: 0
+                    val request = Request(first, headers, input.readNBytes(length))
+                    seen.add(request)
+                    val (code, body) = answer(request) ?: return@use
+                    it.getOutputStream().write("HTTP/1.1 $code X\r\nConnection: close\r\nContent-Length: ${body.toByteArray().size}\r\n\r\n$body".toByteArray())
+                }
+            }
+        }
+    }
+
+    private fun printer(test: Fake.(PrinterLink) -> Unit) = ServerSocket(0, 5, InetAddress.getByName("127.0.0.1")).use { server ->
+        val fake = Fake(server)
+        thread(isDaemon = true) { fake.serve() }
+        fake.test(PrinterLink("127.0.0.1:${server.localPort}"))
+    }
+
+    private fun gcode(size: Int = 200_000): Pair<File, String> {
+        val file = folder.newFile().apply { writeBytes(ByteArray(size) { (32 + it % 90).toByte() }) }
+        return file to MessageDigest.getInstance("SHA-256").digest(file.readBytes()).joinToString("") { "%02x".format(it) }
+    }
+    private fun problem(part: String, run: () -> Unit): PrinterProblem = assertThrows(PrinterProblem::class.java) { run() }
+        .also { assertTrue(it.message, it.message!!.contains(part)) }
+
+    @Test fun uploadsTheExactFileAndNeverStartsIt() = printer { link ->
+        val (file, sha) = gcode()
+        val steps = mutableListOf<Int>()
+        assertEquals(Sent(name, file.length(), 1000.5), link.upload(name, file, sha) { steps.add(it) })
+        val post = posts.single()
+        assertTrue(post.line, post.line.startsWith("POST /server/files/upload "))
+        val parts = post.body.toString(Charsets.ISO_8859_1).split(Regex("--footsy-[0-9a-f-]{36}(--)?\r\n")).filter { it.isNotEmpty() }
+        assertEquals(4, parts.size)
+        fun part(key: String) = parts.single { it.startsWith("Content-Disposition: form-data; name=\"$key\"") }.substringAfter("\r\n\r\n").removeSuffix("\r\n")
+        assertEquals("gcodes", part("root"))
+        assertEquals("false", part("print"))
+        assertEquals(sha, part("checksum"))
+        assertEquals(file.readText(Charsets.ISO_8859_1), part("file"))
+        assertTrue(parts.last().contains("filename=\"$name\""))
+        assertEquals(100, steps.last())
+        assertEquals(steps.sorted().distinct(), steps)
+    }
+
+    @Test fun uploadsOnlyToAnIdlePrinter() = printer { link ->
+        val (file, sha) = gcode(2000)
+        fun refused(part: String) { problem(part) { link.upload(name, file, sha) } }
+        printer = "shutdown"; refused("not ready"); printer = "ready"
+        job = "printing"; refused("is printing"); job = "paused"; refused("paused"); job = "new"; refused("did not say"); job = "complete"
+        idle = "Printing"; refused("busy"); idle = "Ready"
+        assertTrue(posts.isEmpty())
+        link.upload(name, file, sha)
+        for (bad in listOf("../x.gcode", "Footsy-a\"b.gcode", "other.gcode", "Footsy-1.cfg"))
+            assertThrows(bad, IllegalArgumentException::class.java) { link.upload(bad, file, sha) }
+        assertEquals(1, posts.size)
+    }
+
+    @Test fun reportsEveryUploadThatWentWrong() = printer { link ->
+        val (file, sha) = gcode(2000)
+        val good = upload
+        upload = { 422 to "{}" }; problem("damaged") { link.upload(name, file, sha) }
+        upload = { 413 to "{}" }; problem("too large") { link.upload(name, file, sha) }
+        upload = { 403 to "{}" }; problem("refused") { link.upload(name, file, sha) }
+        upload = { null }; problem("interrupted") { link.upload(name, file, sha) }
+        upload = { 201 to """{"item":{"path":"$name","size":12,"modified":1}}""" }; problem("did not confirm") { link.upload(name, file, sha) }
+        upload = { 201 to """{"item":{"path":"Footsy-Else.gcode","size":2000,"modified":1}}""" }; problem("did not confirm") { link.upload(name, file, sha) }
+        // Never repeated on its own, not even after a dropped connection.
+        assertEquals(6, posts.size)
+        upload = good
+        flags = "\"print_started\":true"
+        assertTrue(problem("Look at the printer now") { link.upload(name, file, sha) } is StartUnclear)
+        flags = "\"print_queued\":true"
+        assertTrue(problem("queued") { link.upload(name, file, sha) } is StartUnclear)
+    }
+
+    @Test fun startsTheUploadedFileOnce() = printer { link ->
+        val (file, sha) = gcode(2000)
+        val sent = link.upload(name, file, sha)
+        link.start(sent)
+        val post = posts.last()
+        assertEquals("POST /printer/print/start HTTP/1.1", post.line)
+        assertEquals("""{"filename":"$name"}""", post.body.decodeToString())
+        assertEquals(2, posts.size)
+    }
+
+    @Test fun refusesToStartWhenAnythingChanged() = printer { link ->
+        val (file, sha) = gcode(2000)
+        val sent = link.upload(name, file, sha)
+        size = 2001; problem("has changed") { link.start(sent) }
+        size = 2000; modified = 2000.0; problem("has changed") { link.start(sent) }
+        modified = 1000.5; size = -1; problem("no longer") { link.start(sent) }
+        size = 2000; job = "printing"; problem("is printing") { link.start(sent) }
+        job = "standby"; printer = "error"; problem("not ready") { link.start(sent) }
+        assertEquals(1, posts.size)
+    }
+
+    @Test fun neverRepeatsAStartWithoutAnAnswer() = printer { link ->
+        val (file, sha) = gcode(2000)
+        val sent = link.upload(name, file, sha)
+        start = { null }
+        assertTrue(problem("may be running") { link.start(sent) } is StartUnclear)
+        assertEquals(2, posts.size)
+        start = { 504 to "" }
+        assertTrue(problem("may be running") { link.start(sent) } is StartUnclear)
+        assertEquals(3, posts.size)
+        // A clear refusal did not start anything, so the user may try again.
+        start = { 400 to """{"error":{"code":400,"message":"No hotend\n temperature found"}}""" }
+        assertFalse(problem("refused to start. No hotend temperature found") { link.start(sent) } is StartUnclear)
+    }
+
+    @Test fun comparesTheLoadedSpools() {
+        val profile = Filaments.Profile("SUNLU PLA+", "SUNLU", "PLA", emptyMap())
+        val colors = mapOf(1 to "#212121", 2 to "#FFEB3B")
+        fun check(spools: Map<Int, Spool>, sliced: Map<Int, Filaments.Profile> = mapOf(2 to profile)) =
+            PrintStart.problems(setOf(1, 2), colors, sliced, "PLA", spools) { if (it.material == "PLA+") profile else null }
+        val good = mapOf(1 to Spool("#212121", "PLA", "SUNLU"), 2 to Spool("#FFEB3B", "PLA+", "SUNLU"), 4 to Spool("#FFFFFF", "PETG"))
+        assertEquals(emptyList<String>(), check(good))
+        assertEquals(listOf("Tool 2 has no filament."), check(good - 2))
+        assertTrue(check(good + (1 to Spool("#212121", "PETG"))).single().contains("sliced for PLA"))
+        assertTrue(check(good, emptyMap()).single().contains("Slice again"))
+        // Another color is the user's choice, but it is always shown.
+        val other = good + (2 to Spool("#0A2989", "PLA+", "SUNLU"))
+        assertEquals(emptyList<String>(), check(other, emptyMap()))
+        assertEquals(listOf("Tool 1: SUNLU PLA", "Tool 2: SUNLU PLA+ in a different color than you chose"), PrintStart.lines(setOf(2, 1), colors, other))
+    }
+}

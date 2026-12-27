@@ -40,6 +40,11 @@ internal class SlicePanel(private val host: MainActivity, private val project: P
     fun refresh() {
         val state = SliceJobs.state
         val mine = current(SliceJobs.input)
+        val sending = (state as? SliceJobs.Done)?.sending
+        if (sending != null && shown === state && bar != null) {
+            uploading(sending)
+            return
+        }
         if (state is SliceJobs.Working && shown is SliceJobs.Working && bar != null) {
             progress(state)
             return
@@ -48,7 +53,7 @@ internal class SlicePanel(private val host: MainActivity, private val project: P
         bar = null
         line = null
         removeAllViews()
-        keepScreenOn = state is SliceJobs.Working
+        keepScreenOn = state is SliceJobs.Working || sending != null
         host.slicing(state is SliceJobs.Working)
         if (state is SliceJobs.Working) {
             with(host) { label("Slicing plate ${SliceJobs.input!!.number}", 18, Color.WHITE, true) }
@@ -68,7 +73,10 @@ internal class SlicePanel(private val host: MainActivity, private val project: P
             is SliceJobs.Done -> {
                 report(state.report, SliceJobs.input!!, state.check)
                 if (state.paths != null) action(R.string.view_layers, true) { host.showLayers() }
-                if (state.printable) save(state, SliceJobs.input!!.number)
+                if (state.printable) {
+                    send(state, SliceJobs.input!!)
+                    save(state, SliceJobs.input!!.number)
+                }
             }
             is SliceJobs.Failed -> with(host) { label("Couldn’t slice this plate. " + state.message, 14, amber) }
             SliceJobs.Canceled -> with(host) { label("Slicing canceled. Nothing was saved.", 14) }
@@ -85,10 +93,122 @@ internal class SlicePanel(private val host: MainActivity, private val project: P
         }
     }
 
+    private fun name(number: Int) = "Footsy-Plate-$number-" +
+        java.text.SimpleDateFormat("MMdd-HHmmss", java.util.Locale.US).format(java.util.Date()) + ".gcode"
+
+    private fun uploading(percent: Int) {
+        bar?.progress = percent
+        val text = if (percent < 100) "Sending to your printer  ·  $percent%" else "Your printer is checking the file"
+        if (line?.text?.toString() != text) line?.text = text
+    }
+
+    /** Uploading and starting are two steps. The upload never starts a print. */
+    private fun send(done: SliceJobs.Done, input: SliceJobs.Input) {
+        val sent = done.sent
+        val begun = done.begun
+        when {
+            begun != null -> with(host) { label(begun, 15, if (sent != null && begun == STARTED) mint else amber, true) }
+            done.sending != null -> {
+                bar = ProgressBar(context, null, android.R.attr.progressBarStyleHorizontal).also {
+                    it.max = 100
+                    it.progressTintList = android.content.res.ColorStateList.valueOf(host.mint)
+                    addView(it, LayoutParams(-1, host.dp(24)))
+                }
+                line = with(host) { label("", 14) }
+                uploading(done.sending!!)
+            }
+            sent == null -> action(R.string.send_printer, true) { host.printer { address -> upload(address, done, input.number) } }
+            else -> {
+                with(host) { label("On your printer, not started\n${sent.name}", 14, mint) }
+                action(R.string.start_print, true) { host.printer { address -> review(address, done, sent, input) } }
+            }
+        }
+    }
+
+    private fun upload(address: String, done: SliceJobs.Done, number: Int) {
+        if (done.sending != null || done.sent != null || done.begun != null) return
+        done.sending = 0
+        refresh()
+        val main = android.os.Handler(android.os.Looper.getMainLooper())
+        val name = name(number)
+        SliceJobs.withPrinter(address, { link ->
+            link.upload(name, done.gcode, done.check.sha) { percent -> main.post { if (done.sending != null) { done.sending = percent; SliceJobs.changed() } } }
+        }) { result ->
+            done.sending = null
+            result.onSuccess { done.sent = it }.onFailure {
+                if (it is StartUnclear) done.begun = it.message else problem("Couldn’t send the file", it)
+            }
+            SliceJobs.changed()
+        }
+    }
+
+    /** Look at the printer first, so the question shows what is really loaded. */
+    private fun review(address: String, done: SliceJobs.Done, sent: Sent, input: SliceJobs.Input) {
+        if (done.asking || done.begun != null) return
+        done.asking = true
+        val wait = AlertDialog.Builder(context).setMessage("Checking your printer…").setCancelable(false).show()
+        SliceJobs.withPrinter(address, { it.requireIdle(); it.requireSame(sent); it.spools() }) { result ->
+            done.asking = false
+            if (!isAttachedToWindow) return@withPrinter
+            wait.dismiss()
+            result.onSuccess { read ->
+                val spools = host.remember(read)
+                val wrong = PrintStart.problems(input, spools)
+                if (wrong.isEmpty()) confirm(address, done, sent, input, read, spools)
+                else problem("Not ready to print", PrinterProblem(wrong.joinToString("\n")))
+                refresh()
+            }.onFailure { problem("Not ready to print", it) }
+        }
+    }
+
+    private fun confirm(address: String, done: SliceJobs.Done, sent: Sent, input: SliceJobs.Input, read: Map<Int, Spool>, spools: Map<Int, Spool>) {
+        val clear = android.widget.CheckBox(context).apply { setText(R.string.bed_clear); textSize = 16f }
+        val text = "${done.report.time}  ·  %.1f g\n\n".format(done.report.grams) +
+            PrintStart.lines(input.choice.used, input.choice.spools, spools).joinToString("\n") +
+            "\n\nThe printer heats up and moves as soon as you tap Start print. Stay with it, ready to stop it."
+        val dialog = AlertDialog.Builder(context).setTitle("Start this print?").setMessage(text)
+            .setView(android.widget.FrameLayout(context).apply { setPadding(host.dp(20), 0, host.dp(20), 0); addView(clear, -1, -2) })
+            .setNegativeButton("Not now", null)
+            .setPositiveButton(R.string.start_print) { _, _ -> begin(address, done, sent, read) }.show()
+        val start = dialog.getButton(AlertDialog.BUTTON_POSITIVE)
+        start.isEnabled = false
+        clear.setOnCheckedChangeListener { _, on -> start.isEnabled = on }
+    }
+
+    private fun begin(address: String, done: SliceJobs.Done, sent: Sent, read: Map<Int, Spool>) {
+        if (done.asking || done.begun != null) return
+        done.asking = true
+        done.begun = "Starting the print…"
+        refresh()
+        SliceJobs.withPrinter(address, { link ->
+            if (link.spools() != read) throw PrinterProblem("The spools on the printer changed. Check them and tap Start print again.")
+            link.start(sent)
+        }) { result ->
+            done.asking = false
+            result.onSuccess { done.begun = STARTED }.onFailure {
+                // Only a start that certainly did not happen may be tried again.
+                done.begun = if (it is PrinterProblem && it !is StartUnclear) null else it.message ?: "Look at the printer. The print may be running."
+                if (done.begun == null) problem("The print did not start", it)
+            }
+            SliceJobs.changed()
+        }
+    }
+
+    private fun problem(title: String, why: Throwable) {
+        if (!isAttachedToWindow) return
+        AlertDialog.Builder(context).setTitle(title)
+            .setMessage(if (why is PrinterProblem) why.message else "Something went wrong on this phone. Slice again, then try again.")
+            .setPositiveButton("OK", null).show()
+    }
+
+    private companion object {
+        const val STARTED = "Print started. Stay with it, ready to stop it on the printer or its web page."
+    }
+
     private fun save(done: SliceJobs.Done, number: Int) {
         if (done.saved == null) action(R.string.save_slice, false) {
             val app = context.applicationContext
-            val name = "Footsy-Plate-$number-" + java.text.SimpleDateFormat("MMdd-HHmmss", java.util.Locale.US).format(java.util.Date()) + ".gcode"
+            val name = name(number)
             it.isEnabled = false
             thread(name = "slice-save") {
                 val result = runCatching { Downloads.save(app, name, done.gcode, done.check) }
@@ -103,7 +223,6 @@ internal class SlicePanel(private val host: MainActivity, private val project: P
             }
         } else with(host) {
             label("Saved in Downloads/Footsy\n${done.saved}", 14, mint)
-            label("Upload it on your printer’s web page and start it there. Stay with the first prints, ready to stop them.", 14)
         }
     }
 
@@ -157,6 +276,6 @@ internal class SlicePanel(private val host: MainActivity, private val project: P
         for (w in r.warnings) label(w, 14, amber)
         if (r.heatCommands == 0) label("Only Tool 1 prints, so Orca leaves heating to OpenCreator, which takes " +
             "it from the file’s settings. Footsy checked those.", 14, amber)
-        label("Sliced by Orca on this phone. Footsy can’t send files to the printer yet.", 13)
+        label("Sliced by Orca on this phone.", 13)
     }
 }

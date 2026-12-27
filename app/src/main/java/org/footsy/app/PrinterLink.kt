@@ -4,6 +4,7 @@ import com.google.gson.JsonArray
 import com.google.gson.JsonElement
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
+import java.io.File
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.Inet6Address
@@ -31,11 +32,18 @@ internal data class Spool(val hex: String?, val material: String = "", val brand
 }
 
 /** A problem the user can act on. */
-internal class PrinterProblem(message: String) : IOException(message)
+internal open class PrinterProblem(message: String) : IOException(message)
+
+/** The start command went out, but no clear answer came back. The print may be running, so never send it again. */
+internal class StartUnclear(message: String) : PrinterProblem(message)
+
+/** A file on the printer, as the printer described it right after the upload. */
+internal data class Sent(val name: String, val size: Long, val modified: Double)
 
 /**
- * Reads the loaded spools from OpenCreator through Moonraker. This class can only send GET requests to the
- * two status paths below. It cannot upload, start, heat, move or change anything on the printer.
+ * The only connection to the printer, OpenCreator through Moonraker. It reads status, uploads a checked file
+ * without starting it, and starts exactly that file as a separate step. It sends no G-code, and it has no way
+ * to heat, move, configure or delete anything.
  */
 internal class PrinterLink(address: String) {
     private val host: String
@@ -64,6 +72,107 @@ internal class PrinterLink(address: String) {
         return parse(query(base, lanes))
     }
 
+    /** Refuses unless the printer says that it is ready and idle. Anything unknown counts as not ready. */
+    fun requireIdle() {
+        val status = query(locate(), listOf("webhooks", "print_stats", "idle_timeout"))
+        fun state(name: String) = status[name].fields()["state"].text()
+        if (state("webhooks") != "ready") throw PrinterProblem("The printer is not ready. Check its screen for a message.")
+        when (state("print_stats")) {
+            "standby", "complete", "cancelled", "error" -> Unit
+            "printing" -> throw PrinterProblem("The printer is printing. Wait until it is finished.")
+            "paused" -> throw PrinterProblem("A print is paused. Finish or cancel it on the printer first.")
+            else -> throw PrinterProblem("The printer did not say whether it is free.")
+        }
+        if (state("idle_timeout") !in setOf("Idle", "Ready")) throw PrinterProblem("The printer is busy with something else. Wait until it is finished.")
+    }
+
+    /**
+     * Uploads one sliced file and never starts it. [sha] belongs to the bytes that passed the safety check.
+     * The printer compares it with what arrived and refuses anything else.
+     */
+    fun upload(name: String, gcode: File, sha: String, progress: (Int) -> Unit = {}): Sent {
+        require(NAME.matches(name) && Regex("[0-9a-f]{64}").matches(sha))
+        requireIdle()
+        val base = locate()
+        val size = gcode.length()
+        val mark = "footsy-" + java.util.UUID.randomUUID()
+        val head = (listOf("root" to "gcodes", "print" to "false", "checksum" to sha).joinToString("") { (key, value) ->
+            "--$mark\r\nContent-Disposition: form-data; name=\"$key\"\r\n\r\n$value\r\n" } +
+            "--$mark\r\nContent-Disposition: form-data; name=\"file\"; filename=\"$name\"\r\n" +
+            "Content-Type: application/octet-stream\r\n\r\n").toByteArray()
+        val tail = "\r\n--$mark--\r\n".toByteArray()
+        val link = open(base, UPLOAD)
+        val answer = try {
+            link.post("multipart/form-data; boundary=$mark", head.size + size + tail.size)
+            link.readTimeout = 180_000 // The printer reads the whole file before it answers.
+            try {
+                link.outputStream.use { out ->
+                    out.write(head)
+                    gcode.inputStream().use { input ->
+                        val buffer = ByteArray(65536)
+                        var sent = 0L
+                        var shown = -1
+                        while (true) {
+                            val n = input.read(buffer)
+                            if (n < 0) break
+                            out.write(buffer, 0, n)
+                            sent += n
+                            val now = (sent * 100 / size.coerceAtLeast(1)).toInt()
+                            if (now != shown) { shown = now; progress(now) }
+                        }
+                    }
+                    out.write(tail)
+                }
+                link.responseCode
+            } catch (_: IOException) { throw PrinterProblem("The upload was interrupted. Nothing was started. Try again.") }
+            if (link.responseCode == 422) throw PrinterProblem("The file was damaged on the way, so the printer refused it. Try again.")
+            if (link.responseCode == 413) throw PrinterProblem("The printer says this file is too large.")
+            link.answer(200, 201)
+        } catch (e: PrinterProblem) { throw e } catch (_: IOException) {
+            throw PrinterProblem("The connection was interrupted after the upload. Nothing was started. Try again.")
+        } finally { link.disconnect() }
+        // Moonraker answers this one without the usual "result" around it.
+        val body = answer["result"].fields().takeIf { it.has("item") } ?: answer
+        if (body["print_started"].flag() || body["print_queued"].flag())
+            throw StartUnclear("The printer reports that it started or queued this file, although Footsy did not ask for it. Look at the printer now.")
+        val item = body["item"].fields()
+        val sent = Sent(item["path"].text().orEmpty(), item["size"].number()?.toLong() ?: -1, item["modified"].number() ?: 0.0)
+        if (sent.name != name || sent.size != size) throw PrinterProblem("The printer did not confirm the upload. Nothing was started. Try again.")
+        return sent
+    }
+
+    /** Refuses when the uploaded file is gone or is not the same any more. */
+    fun requireSame(sent: Sent) {
+        val now = result(locate(), METADATA + URLEncoder.encode(sent.name, "UTF-8").replace("+", "%20"), 404)
+            ?: throw PrinterProblem("The file is no longer on the printer. Send it again.")
+        if (now["size"].number()?.toLong() != sent.size || kotlin.math.abs((now["modified"].number() ?: 0.0) - sent.modified) > 1)
+            throw PrinterProblem("The file on the printer has changed. Send it again.")
+    }
+
+    /** Starts the uploaded file. Sent at most once: a lost answer is reported and never repeated. */
+    fun start(sent: Sent) {
+        requireSame(sent)
+        requireIdle()
+        val base = locate()
+        val body = JsonObject().apply { addProperty("filename", sent.name) }.toString().toByteArray()
+        val link = open(base, START)
+        try {
+            // A body of fixed length keeps Android from silently repeating the request.
+            link.post("application/json", body.size.toLong())
+            link.readTimeout = 60_000
+            val out = try { link.outputStream } catch (_: IOException) {
+                throw PrinterProblem("The printer at $address did not answer. Nothing was started.")
+            }
+            out.use { it.write(body) }
+            val code = link.responseCode
+            if (code in 400..499) {
+                val why = runCatching { JsonParser.parseString(link.errorStream.use { it.limited() }.decodeToString()).asJsonObject["error"].fields()["message"].text() }.getOrNull()
+                throw PrinterProblem("The printer refused to start. " + why.orEmpty().filter { !it.isISOControl() }.take(200))
+            }
+            if (code != 200) throw StartUnclear(UNCLEAR)
+        } catch (e: PrinterProblem) { throw e } catch (_: IOException) { throw StartUnclear(UNCLEAR) } finally { link.disconnect() }
+    }
+
     private fun query(base: InetAddress, objects: List<String>) = result(base, QUERY + objects.joinToString("&") {
         URLEncoder.encode(it, "UTF-8").replace("+", "%20") })["status"].fields()
 
@@ -76,32 +185,56 @@ internal class PrinterLink(address: String) {
         return found.firstOrNull { it !is Inet6Address } ?: found.first()
     }
 
-    private fun result(base: InetAddress, path: String): JsonObject {
+    private fun open(base: InetAddress, path: String): HttpURLConnection {
         val name = base.hostAddress!!.let { if (base is Inet6Address) "[$it]" else it }
-        val link = URL("http://$name:$port$path").openConnection(java.net.Proxy.NO_PROXY) as HttpURLConnection
+        return (URL("http://$name:$port$path").openConnection(java.net.Proxy.NO_PROXY) as HttpURLConnection).apply {
+            requestMethod = "GET"
+            instanceFollowRedirects = false
+            useCaches = false
+            connectTimeout = 4000
+            readTimeout = 6000
+            setRequestProperty("Connection", "close")
+        }
+    }
+
+    private fun HttpURLConnection.post(type: String, size: Long) {
+        requestMethod = "POST"
+        doOutput = true
+        setRequestProperty("Content-Type", type)
+        setFixedLengthStreamingMode(size)
+    }
+
+    private fun java.io.InputStream.limited(): ByteArray {
+        val out = java.io.ByteArrayOutputStream()
+        val buffer = ByteArray(16384)
+        while (true) {
+            val n = read(buffer)
+            if (n < 0) return out.toByteArray()
+            out.write(buffer, 0, n)
+            if (out.size() > LIMIT) throw PrinterProblem("The answer from $address was too large to be a printer status.")
+        }
+    }
+
+    private fun HttpURLConnection.answer(vararg good: Int): JsonObject {
+        val code = responseCode
+        if (code == 401 || code == 403) throw PrinterProblem("The printer refused to answer this phone. Add your home network to trusted clients in OpenCreator.")
+        if (code !in good) throw PrinterProblem("The printer answered with error $code.")
+        val bytes = inputStream.use { it.limited() }
+        return runCatching { JsonParser.parseString(bytes.decodeToString()).asJsonObject }.getOrNull()
+            ?: throw PrinterProblem("Something answered at $address, but it was not OpenCreator.")
+    }
+
+    private fun result(base: InetAddress, path: String): JsonObject = result(base, path, 0)!!
+
+    /** Null when the printer answers with [missing]. */
+    private fun result(base: InetAddress, path: String, missing: Int): JsonObject? {
+        val link = open(base, path)
         try {
-            link.requestMethod = "GET"
-            link.instanceFollowRedirects = false
-            link.useCaches = false
-            link.connectTimeout = 4000
-            link.readTimeout = 6000
             val code = try { link.responseCode } catch (_: IOException) {
                 throw PrinterProblem("The printer at $address did not answer. Check that it is on and that your phone is on the same network.")
             }
-            if (code == 401 || code == 403) throw PrinterProblem("The printer refused to answer this phone. Add your home network to trusted clients in OpenCreator.")
-            if (code != 200) throw PrinterProblem("The printer answered with error $code.")
-            val bytes = link.inputStream.use { stream ->
-                val out = java.io.ByteArrayOutputStream()
-                val buffer = ByteArray(16384)
-                while (true) {
-                    val n = stream.read(buffer)
-                    if (n < 0) break
-                    out.write(buffer, 0, n)
-                    if (out.size() > LIMIT) throw PrinterProblem("The answer from $address was too large to be a printer status.")
-                }
-                out.toByteArray()
-            }
-            return runCatching { JsonParser.parseString(bytes.decodeToString()).asJsonObject["result"].asJsonObject }.getOrNull()
+            if (code == missing) return null
+            return link.answer(200)["result"]?.takeIf { it.isJsonObject }?.asJsonObject
                 ?: throw PrinterProblem("Something answered at $address, but it was not OpenCreator.")
         } catch (e: PrinterProblem) { throw e } catch (_: IOException) {
             throw PrinterProblem("The connection to the printer was interrupted. Try again.")
@@ -111,7 +244,12 @@ internal class PrinterLink(address: String) {
     companion object {
         private const val OBJECTS = "/printer/objects/list"
         private const val QUERY = "/printer/objects/query?"
+        private const val METADATA = "/server/files/metadata?filename="
+        private const val UPLOAD = "/server/files/upload"
+        private const val START = "/printer/print/start"
         private const val LIMIT = 1 shl 20
+        private val NAME = Regex("Footsy-[A-Za-z0-9-]{1,60}\\.gcode")
+        private const val UNCLEAR = "The printer did not confirm the start, so the print may be running. Look at the printer. Footsy will not send the start again."
 
         internal fun isPrivate(a: InetAddress): Boolean {
             val b = a.address
@@ -151,6 +289,8 @@ internal class PrinterLink(address: String) {
             isJsonArray -> asJsonArray.toList()
             else -> listOf(this)
         }
+        private fun JsonElement?.flag() = this?.takeIf { it.isJsonPrimitive }?.asString == "true"
+        private fun JsonElement?.number() = this?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isNumber }?.asDouble
         private fun JsonElement?.text() = this?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isString }?.asString
         private fun JsonArray?.orEmpty(): Iterable<JsonElement> = this ?: emptyList()
     }
