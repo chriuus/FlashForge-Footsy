@@ -118,13 +118,7 @@ data class Bounds(val l: Float, val b: Float, val r: Float, val t: Float, val he
 class Mesh(val data: ByteBuffer, val bounds: Bounds, val colors: Set<Int>, val sourceFaces: Int,
            val floor: Float = 0f, val topology: Topology? = null)
 
-class Topology(vertices: FloatArray, indices: IntArray) {
-    private val points = ByteBuffer.allocateDirect(vertices.size*4).order(ByteOrder.nativeOrder())
-    private val faces = ByteBuffer.allocateDirect(indices.size*4).order(ByteOrder.nativeOrder())
-    init {
-        points.asFloatBuffer().put(vertices)
-        faces.asIntBuffer().put(indices)
-    }
+class Topology(private val points: ByteBuffer, private val faces: ByteBuffer) {
     internal fun walls(z: Float, offsets: FloatArray, lines: ByteBuffer, stats: IntArray) =
         Geometry.wallPaths(points,faces,z,offsets,lines,stats)
 }
@@ -158,9 +152,12 @@ class Placement(val parts: List<Mesh>, val initial: Bounds, val tower: Boolean =
     }
 }
 
-class Plate(val number: Int, val objects: List<Placement>, val tower: Placement?) {
+class Plate(val number: Int, val objects: List<Placement>, tower: Placement?) {
+    var tower = tower
+        internal set(value) { field = value; showTower = value != null }
+    internal var selection: PlateSelection? = null
     var showTower = tower != null
-    val visible get() = if (showTower && tower != null) objects + tower else objects
+    val visible get() = tower?.takeIf { showTower }?.let { objects + it } ?: objects
     val colors = objects.flatMap { it.parts }.flatMap { it.colors }.toSortedSet()
     fun spools(project: Project) = colors.flatMap { id ->
         project.rows[id-1].recipe?.ids ?: listOf(id)
@@ -169,7 +166,7 @@ class Plate(val number: Int, val objects: List<Placement>, val tower: Placement?
         val items = visible.map { it.bounds }
         if (items.any { !it.onBed() }) return "Outside the 256 mm build volume"
         if (items.indices.any { i -> (0 until i).any { items[it].overlaps(items[i]) } })
-            return "Footprints overlap • check layout"
+            return "Bounding boxes overlap • check spacing"
         return null
     }
     fun reset() {
@@ -208,59 +205,68 @@ internal class Transform(raw: String?) {
 
 internal object Geometry {
     init { System.loadLibrary("footsy") }
-    external fun expand(xyz: FloatArray, faces: IntArray, paint: ByteArray, base: Int,
+    external fun expand(xyz: ByteBuffer, faces: ByteBuffer, paint: ByteBuffer, base: Int,
                         usage: IntArray, limit: Int, destination: ByteBuffer?): Int
     external fun section(input: ByteBuffer, height: Float, lines: ByteBuffer): Int
     external fun wallPaths(points: ByteBuffer, faces: ByteBuffer, height: Float, offsets: FloatArray,
                            lines: ByteBuffer, stats: IntArray): Int
 }
 
-internal class RawMesh {
-    private var vertices = FloatArray(96)
-    private var faces = IntArray(128)
-    private var paint = ByteArray(128)
-    private var written = 0
-    private var nv = 0
-    val vertexCount get() = nv/3
-    val topologyBytes get() = (nv+nf)*4
-    private var nf = 0
+internal class RawMesh(private val storage: MeshStorage = MeshStorage(null)) {
+    private var vertices = storage.allocate(384)
+    private var faces = storage.allocate(512)
+    private var paint = storage.allocate(128)
+    val vertexCount get() = vertices.position()/12
+    val topologyBytes get() = vertices.position()+faces.position()
+    val canSection get() = vertexCount <= 750_000 && faces.position()/16 <= 1_200_000
+
+    private fun grow(old: ByteBuffer, bytes: Int): ByteBuffer {
+        val next = storage.allocate(max(old.position()+bytes,old.capacity()*2))
+        old.flip()
+        next.put(old)
+        return next
+    }
     fun vertex(x: Float, y: Float, z: Float) {
-        if (nv == vertices.size) vertices = vertices.copyOf(nv*2)
-        vertices[nv++] = x; vertices[nv++] = y; vertices[nv++] = z
+        if (vertices.remaining() < 12) vertices = grow(vertices,12)
+        vertices.putFloat(x).putFloat(y).putFloat(z)
     }
     fun face(a: Int, b: Int, c: Int, code: String) {
-        if (nf == faces.size) faces = faces.copyOf(nf*2)
-        if (written + code.length > paint.size) paint = paint.copyOf(max(written + code.length, paint.size*2))
-        for (digit in code) paint[written++] = digit.digitToInt(16).toByte()
-        faces[nf++] = a; faces[nf++] = b; faces[nf++] = c; faces[nf++] = written
+        if (faces.remaining() < 16) faces = grow(faces,16)
+        if (paint.remaining() < code.length) paint = grow(paint,code.length)
+        for (digit in code) paint.put(digit.digitToInt(16).toByte())
+        faces.putInt(a).putInt(b).putInt(c).putInt(paint.position())
+    }
+    private fun written(buf: ByteBuffer): ByteBuffer {
+        val view = buf.duplicate()
+        view.flip()
+        return view.slice().order(ByteOrder.nativeOrder())
     }
     fun build(chain: List<Transform>, x: Float, y: Float, base: Int, count: Int, budget: Int,
               keepTopology: Boolean = true): Mesh {
-        require(nv > 0 && nf > 0)
-        val xyz = vertices.copyOf(nv)
+        require(vertexCount > 0 && faces.position() > 0)
+        val xyz = storage.allocate(vertices.position())
+        val v = FloatArray(3)
         var l = Float.MAX_VALUE; var r = -l; var b = l; var t = -l; var h = -l
         var floor = l
-        for (i in xyz.indices step 3) {
-            for (index in chain.indices.reversed()) chain[index].apply(xyz,i)
-            xyz[i] -= x; xyz[i+1] -= y
-            l = min(l,xyz[i]); r = max(r,xyz[i]); b = min(b,xyz[i+1]); t = max(t,xyz[i+1])
-            h = max(h,xyz[i+2])
-            floor = min(floor,xyz[i+2])
+        for (i in 0 until vertices.position() step 12) {
+            for (j in 0..2) v[j] = vertices.getFloat(i+4*j)
+            for (j in chain.indices.reversed()) chain[j].apply(v,0)
+            v[0] -= x; v[1] -= y
+            xyz.putFloat(v[0]).putFloat(v[1]).putFloat(v[2])
+            l = min(l,v[0]); r = max(r,v[0]); b = min(b,v[1]); t = max(t,v[1])
+            h = max(h,v[2]); floor = min(floor,v[2])
         }
+        xyz.flip()
         val used = IntArray(count+1)
-        val ids = faces.copyOf(nf)
-        val codes = paint.copyOf(written)
+        val ids = written(faces)
+        val codes = written(paint)
+        if (ids.capacity()/16 > budget) throw PreviewLimit("This plate exceeds the available preview memory.")
         val n = Geometry.expand(xyz,ids,codes,base,used,budget,null)
+        if (n == -2) throw PreviewLimit("Detailed paint exceeds the available preview memory.")
         require(n in 1..budget)
-        // Android charges direct buffers against the managed heap. Let ProjectReader
-        // fall back to the inspector if this large allocation alone cannot fit.
-        val data = try {
-            ByteBuffer.allocateDirect(n*24).order(ByteOrder.nativeOrder())
-        } catch (error: OutOfMemoryError) {
-            throw IllegalArgumentException("Insufficient memory for painted preview", error)
-        }
+        val data = storage.allocate(n*24)
         require(Geometry.expand(xyz,ids,codes,base,used,n,data) == n)
-        return Mesh(data, Bounds(l,b,r,t,h), used.indices.filter { used[it]!=0 }.toSet(), nf/4,floor,
+        return Mesh(data, Bounds(l,b,r,t,h), used.indices.filter { used[it]!=0 }.toSet(), ids.capacity()/16,floor,
             if (keepTopology) Topology(xyz,ids) else null)
     }
 }

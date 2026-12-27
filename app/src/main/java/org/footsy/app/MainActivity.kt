@@ -144,16 +144,21 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun render(p: Project) = with(body) {
+    private fun render(p: Project): Unit = with(body) {
         displayed = p
         if (p.plates.isNotEmpty()) {
-            addView(Button(context).apply {
+            val preview = Button(context).apply {
                 setText(R.string.view_plate)
                 isAllCaps = false
-                setOnClickListener { showPlate(p) }
-            })
-        } else label("Plate preview unavailable. This project has missing or unsupported geometry, or exceeds preview limits.",14,Color.parseColor("#FFCE89"))
-        conversion?.let { conversionPanel(p,it) }
+                setOnClickListener {
+                    val n = conversion?.selected?.plate
+                    showPlate(p,p.plates.indexOfFirst { it.number == n }.coerceAtLeast(0))
+                }
+            }
+            addView(preview)
+            conversion?.let { conversionPanel(p,it,preview) }
+        } else label(p.previewIssue ?: "Plate preview unavailable. This project has missing or unsupported geometry.",14,Color.parseColor("#FFCE89"))
+        label("Source file", 16, mint, true)
         label("${p.physical.size} physical  ·  ${p.mixes.size} mixed  ·  ${p.rows.size} total", 19, Color.WHITE, true)
         label("These are the source definitions, including unused colors. Loaded spools have not been checked.", 14)
         if (p.mixes.isNotEmpty()) {
@@ -191,13 +196,31 @@ class MainActivity : Activity() {
         }, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(6) })
     }
 
-    private fun conversionPanel(project: Project, export: CreatorExport) = with(body) {
+    private fun conversionPanel(project: Project, export: CreatorExport, preview: Button) = with(body) {
         label("Creator 5  ·  OpenCreator", 20, Color.WHITE, true)
+        val plate = export.selected.plate
+        val selector = if (export.options.size > 1) Button(context).apply {
+            isAllCaps = false
+            text = getString(R.string.select_plate, export.selected.label)
+            setOnClickListener {
+                android.app.AlertDialog.Builder(context).setTitle("Choose plates to save")
+                    .setItems(export.options.map { it.label }.toTypedArray()) { _, i ->
+                        export.selected = export.options[i]
+                        body.removeAllViews()
+                        render(project)
+                    }.show()
+            }
+        } else null
+        if (selector != null) {
+            if (export.options.first().plate != null)
+                label("Save one plate at a time. Each plate has its own tool assignments.",14)
+            addView(selector)
+        }
         if (export.slots.isEmpty()) {
             label(export.message,14,Color.parseColor("#FFCE89"))
             return@with
         }
-        label("${export.slots.size}/4 tools  ·  ${project.mixes.size} mixes  ·  ${export.message}",15,mint)
+        label("${export.slots.size}/4 tools  ·  ${export.selected.mixes} mixes  ·  ${export.message}",15,mint)
         label("Match each source color to its loaded tool. Choosing an occupied tool swaps the assignments.",14)
         val choices = mutableListOf<Button>()
         fun refresh() = choices.forEachIndexed { i, b -> b.text = getString(R.string.choose_tool,export.tools[i]) }
@@ -235,22 +258,26 @@ class MainActivity : Activity() {
         label("Uses the file’s original layout and a fitted prime tower for multiple tools. Preview edits stay here. Review the saved copy in Orca before printing.",14)
         val status = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
         val save = Button(context).apply {
-            setText(R.string.save_copy)
+            if (plate == null) setText(R.string.save_copy) else text = getString(R.string.save_plate,plate)
             isAllCaps = false
             background = shape(mint,14)
             setTextColor(Color.parseColor("#102329"))
             setOnClickListener {
                 val routes = export.slots.mapIndexed { i, row -> row.id to export.tools[i] }.toMap()
                 open.isEnabled = false
+                selector?.isEnabled = false
+                preview.isEnabled = false
                 isEnabled = false
                 choices.forEach { it.isEnabled = false }
                 status.removeAllViews()
                 status.addView(loading(R.string.converting_project))
                 worker.execute {
-                    val result = runCatching { export.save(applicationContext, project, routes) }
+                    val result = runCatching { export.save(applicationContext, project, routes, plate) }
                     runOnUiThread {
                         if (isDestroyed || isFinishing) return@runOnUiThread
                         open.isEnabled = true
+                        selector?.isEnabled = true
+                        preview.isEnabled = true
                         isEnabled = true
                         choices.forEach { it.isEnabled = true }
                         status.removeAllViews()
@@ -268,7 +295,18 @@ class MainActivity : Activity() {
     private fun closePlate() {
         unregisterBack?.invoke()
         unregisterBack = null
+        val number = viewport?.plate?.number
         viewport = null
+        conversion?.let { export ->
+            if (export.selected.plate != null && number != export.selected.plate) {
+                export.options.firstOrNull { it.plate == number }?.let {
+                    export.selected = it
+                    body.removeAllViews()
+                    render(requireNotNull(displayed))
+                    inspector.scrollTo(0,0)
+                }
+            }
+        }
         setContentView(inspector)
     }
 

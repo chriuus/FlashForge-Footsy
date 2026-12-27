@@ -13,9 +13,17 @@ import java.util.zip.ZipFile
 
 /** Retain the URI and a fingerprint only. Never trust a changed provider stream. */
 internal class CreatorExport private constructor(
-    private val uri: Uri, private val digest: ByteArray, val slots: List<ColorRow>, val message: String
+    private val uri: Uri, private val digest: ByteArray, val options: List<Option>
 ) {
-    val tools = IntArray(slots.size) { it+1 }
+    class Option(val plate: Int?, val slots: List<ColorRow>, val message: String, val mixes: Int = 0) {
+        val tools = IntArray(slots.size) { it+1 }
+        val label = (plate?.let { "Plate $it" } ?: "All plates") +
+            if (slots.isEmpty()) " · unavailable" else " · ${slots.size}/4 tools"
+    }
+    var selected = options.first()
+    val slots get() = selected.slots
+    val tools get() = selected.tools
+    val message get() = selected.message
     companion object {
         private const val ASSET = "creator-target.json"
         fun available(context: Context) = Build.VERSION.SDK_INT >= 29 &&
@@ -27,22 +35,33 @@ internal class CreatorExport private constructor(
                 ProjectReader.withSnapshot(DigestInputStream(stream, sha), context.cacheDir) { file ->
                     val p = ProjectReader.inspectFile(file)
                     val export = if (!available(context) || p.plates.isEmpty()) null else {
-                        val hash = sha.digest()
-                        try {
-                            val plan = ZipFile(file).use { CreatorArchive.prepare(it,p).first }
-                            val families = plan.physical.map { it.material }.toSet()
-                            val note = when (families.singleOrNull()) {
+                        val index = runCatching { ZipFile(file).use { CreatorArchive.index(it,p) } }.getOrNull()
+                        fun option(number: Int?): Option = try {
+                            val plan = requireNotNull(index).plan(number)
+                            val note = when (plan.physical.map { it.material }.toSet().singleOrNull()) {
                                 "PLA" -> "Generic PLA"
                                 "PETG" -> "Flashforge HS PETG"
                                 else -> null
                             }
-                            if (note == null) CreatorExport(uri,hash,emptyList(),
-                                "Conversion supports one material family per project, PLA or PETG.")
-                            else CreatorExport(uri,hash,plan.physical,note)
+                            if (note == null) Option(number,emptyList(),"Use one material family per copy, PLA or PETG.")
+                            else Option(number,plan.physical,note,plan.rows.size-plan.physical.size)
+                        } catch (e: ToolLimit) {
+                            Option(number,emptyList(),"Needs ${e.count} physical tools. Creator 5 has four.")
                         } catch (_: Exception) {
-                            CreatorExport(uri,hash,emptyList(),
-                                "Check plate bounds, filament assignments and the four-tool limit.")
+                            Option(number,emptyList(),"Check the plate bounds and filament assignments.")
                         }
+                        val all = option(null)
+                        val options = buildList {
+                            if (p.plates.size == 1 || all.slots.isNotEmpty()) add(all)
+                            if (p.plates.size > 1) p.plates.forEach { add(option(it.number)) }
+                        }
+                        // A source-wide tower flag can otherwise add a phantom tower
+                        // on a single-tool plate when the job is split for export.
+                        for (option in options) {
+                            if (option.slots.size == 1 && (option.plate != null || p.plates.size == 1))
+                                p.plates.single { option.plate == null || it.number == option.plate }.tower = null
+                        }
+                        CreatorExport(uri,sha.digest(),options)
                     }
                     p to export
                 }
@@ -52,7 +71,7 @@ internal class CreatorExport private constructor(
 
     data class Saved(val location: Uri, val summary: String)
 
-    fun save(context: Context, project: Project, routes: Map<Int,Int>): Saved {
+    fun save(context: Context, project: Project, routes: Map<Int,Int>, plate: Int? = selected.plate): Saved {
         if (Build.VERSION.SDK_INT < 29) error("Saving requires Android 10 or later")
         val sha = MessageDigest.getInstance("SHA-256")
         val resolver = context.contentResolver
@@ -60,11 +79,11 @@ internal class CreatorExport private constructor(
             ProjectReader.withSnapshot(DigestInputStream(stream, sha), context.cacheDir) { input ->
                 require(sha.digest().contentEquals(digest))
                 val target = context.assets.open(ASSET).bufferedReader().use { JsonParser.parseReader(it).asJsonObject }
-                CreatorArchive.rebuild(input,project,target,context.cacheDir,routes)
+                CreatorArchive.rebuild(input,project,target,context.cacheDir,routes,plate)
             }
         }
         try {
-            val name = "Creator5-" + System.currentTimeMillis() + ".3mf"
+            val name = "Creator5-" + (plate?.let { "Plate-$it-" } ?: "") + System.currentTimeMillis() + ".3mf"
             val values = ContentValues().apply {
                 put(MediaStore.MediaColumns.DISPLAY_NAME, name)
                 put(MediaStore.MediaColumns.MIME_TYPE, "model/3mf")

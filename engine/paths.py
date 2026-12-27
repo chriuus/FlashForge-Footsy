@@ -48,6 +48,9 @@ def verify_recipes(fixture, output):
         keys.update(k for k in FIELDS if "mixed" in k)
     for key in sorted(keys):
         value = project[key]
+        # Orca quotes a single empty string row. Multiple empty rows use separators.
+        if key in string_lists and value == [""] and settings.get(key) == '""':
+            continue
         if isinstance(value, list):
             value = (";" if key in string_lists else ",").join(value)
         if settings.get(key) != value:

@@ -18,7 +18,8 @@ class OrcaProbe : InstrumentationTestCase() {
         val cache = instrumentation.targetContext.cacheDir
         val ticket = File(cache, "convert.txt")
         if (!ticket.exists()) return
-        val (inputHash, targetHash) = ticket.readText().trim().split(" ")
+        val fields = ticket.readText().trim().split(" ")
+        val (inputHash, targetHash) = fields
         val input = File(cache, "convert.3mf")
         val target = File(cache, "target.json")
         require(input.length() in 1L..(128L shl 20) && target.length() in 1L..(1L shl 20))
@@ -29,7 +30,8 @@ class OrcaProbe : InstrumentationTestCase() {
         try {
             val result: CreatorArchive.Result
             val elapsed = measureTimeMillis {
-                result = CreatorArchive.convert(input, JsonParser.parseString(target.readText()).asJsonObject, job)
+                result = CreatorArchive.convert(input, JsonParser.parseString(target.readText()).asJsonObject, job,
+                    plate = fields.getOrNull(2)?.toInt())
             }
             val output = File(cache, "converted.3mf")
             require(!output.exists() && result.file.renameTo(output))

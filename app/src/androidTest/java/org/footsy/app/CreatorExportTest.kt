@@ -48,6 +48,74 @@ class CreatorExportTest : InstrumentationTestCase() {
         return output.toByteArray()
     }
 
+    fun testSplitSharedMeshAndPlateSpecificRecipes() {
+        val context = instrumentation.targetContext
+        if (!CreatorExport.available(context)) return
+        val job = java.nio.file.Files.createTempDirectory(context.cacheDir.toPath(),"split-").toFile()
+        try {
+            val input = java.io.File(job,"source.3mf")
+            ZipOutputStream(input.outputStream()).use { zip ->
+                fun entry(name: String, text: String) {
+                    zip.putNextEntry(ZipEntry(name))
+                    zip.write(text.toByteArray())
+                    zip.closeEntry()
+                }
+                entry("Metadata/project_settings.config", """{
+                    "filament_type":["PLA","PLA","PLA","PLA","PLA","PLA"],
+                    "filament_colour":["#FFFFFF","#FF0000","#0000FF","#00FF00","#000000","#8844AA"],
+                    "filament_is_mixed":["0","0","0","0","0","1"],
+                    "filament_mixed_components":["","","","","","2,3"],
+                    "filament_mixed_sublayer_ratios":["","","","","","0.4,0.6"]
+                }""")
+                val move = "1 0 0 0 1 0 0 0 1 307.2 0 0"
+                fun obj(id: Int) = """<object id="$id"><mesh><vertices>
+                    <vertex x="10" y="10" z="0"/><vertex x="12" y="10" z="0"/>
+                    <vertex x="10" y="12" z="5"/></vertices>
+                    <triangles><triangle v1="0" v2="1" v3="2"/></triangles></mesh></object>"""
+                entry("3D/3dmodel.model", """<model><resources>${(1..4).joinToString("") { obj(it) }}</resources>
+                    <build><item objectid="1"/><item objectid="4"/>
+                    <item objectid="4" transform="$move"/><item objectid="2" transform="$move"/>
+                    <item objectid="3" transform="$move"/></build></model>""")
+                fun instance(id: Int, index: Int = 0) = """<model_instance>
+                    <metadata key="instance_id" value="$index"/><metadata key="object_id" value="$id"/>
+                    </model_instance>"""
+                entry("Metadata/model_settings.config", """<config>
+                    <object id="1"><metadata key="extruder" value="1"/></object>
+                    <object id="2"><metadata key="extruder" value="6"/></object>
+                    <object id="3"><metadata key="extruder" value="5"/></object>
+                    <object id="4"><metadata key="extruder" value="4"/></object>
+                    <plate><metadata key="plater_id" value="1"/>${instance(1)}${instance(4)}</plate>
+                    <plate><metadata key="plater_id" value="2"/>${instance(4,1)}${instance(2)}${instance(3)}</plate>
+                    <assemble><assemble_item object_id="4" instance_id="1" transform="$move"/></assemble>
+                    </config>""")
+            }
+            val target = context.assets.open("creator-target.json").bufferedReader().use {
+                JsonParser.parseReader(it).asJsonObject
+            }
+            val project = ProjectReader.inspectFile(input)
+            val index = ZipFile(input).use { CreatorArchive.index(it,project) }
+            assertTrue(runCatching { index.plan(null) }.exceptionOrNull() is ToolLimit)
+            assertEquals(listOf(1,4),index.plan(1).rows.map { it.id })
+            assertEquals(listOf(2,3,4,5,6),index.plan(2).rows.map { it.id })
+            val saved = CreatorArchive.rebuild(input,project,target,job,mapOf(2 to 4,3 to 3,4 to 2,5 to 1),2)
+            val output = ProjectReader.inspectFile(saved.file)
+            val plate = output.plates.single()
+            assertEquals(1,plate.number)
+            assertEquals(3,plate.objects.size)
+            assertTrue(plate.objects.all { it.initial.l == 10f })
+            assertEquals(setOf(3,4,5),plate.colors)
+            assertEquals(listOf(1,2),output.mixes.single().recipe!!.ids)
+            ZipFile(saved.file).use { zip ->
+                val xml = zip.getInputStream(zip.getEntry("Metadata/model_settings.config")).reader().readText()
+                assertTrue(xml.contains("""object_id="4" instance_id="0" """))
+                assertTrue(xml.contains("""key="filament_maps" value="4 3 2 1 4" """.trim()))
+                assertFalse(xml.contains("307.2"))
+            }
+        } finally {
+            check(job.deleteRecursively())
+        }
+    }
+
     fun testLocalConversionAndCleanup() {
         val context = instrumentation.targetContext
         if (android.os.Build.VERSION.SDK_INT < 29 || !CreatorExport.available(context)) return

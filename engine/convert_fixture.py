@@ -16,6 +16,7 @@ def main():
     parser.add_argument("target", type=Path)
     parser.add_argument("output", type=Path)
     parser.add_argument("--serial", required=True)
+    parser.add_argument("--plate", type=int, choices=range(1, 65))
     args = parser.parse_args()
     if args.output.exists() or args.output.suffix.lower() != ".3mf":
         raise ValueError("Choose a new 3MF output path")
@@ -23,6 +24,8 @@ def main():
         raise ValueError("Fixture too large")
     inputs = [args.source.read_bytes(), args.target.read_bytes()]
     ticket = " ".join(hashlib.sha256(data).hexdigest() for data in inputs).encode()
+    if args.plate:
+        ticket += f" {args.plate}".encode()
 
     def adb(*cmd, **kw):
         return subprocess.run(["adb", "-s", args.serial, *cmd], **kw)

@@ -91,6 +91,7 @@ internal class BedRenderer(val project: Project) : GLSurfaceView.Renderer {
     @Volatile var frame = Frame(emptyList(),0f,0f,1f,512f)
     private var program = 0
     private var simple = 0
+    private var bufferedParts: List<Piece>? = null
     private val buffers = java.util.IdentityHashMap<Mesh,Int>()
     private data class Lines(val buffer: Int, val count: Int, val loops: Int)
     private val sections = java.util.IdentityHashMap<Mesh,Lines>()
@@ -223,6 +224,19 @@ internal class BedRenderer(val project: Project) : GLSurfaceView.Renderer {
     }
     override fun onDrawFrame(gl: GL10?) {
         val f = frame
+        if (f.parts !== bufferedParts) {
+            // Release the previous plate's GPU buffers when switching plates.
+            val current = f.parts.mapNotNull { it.mesh }.toHashSet()
+            val entries = buffers.entries.iterator()
+            while (entries.hasNext()) {
+                val entry = entries.next()
+                if (entry.key !in current) {
+                    glDeleteBuffers(1,intArrayOf(entry.value),0)
+                    entries.remove()
+                }
+            }
+            bufferedParts = f.parts
+        }
         glClear(GL_COLOR_BUFFER_BIT or GL_DEPTH_BUFFER_BIT)
         val span = min(w,h)*f.zoom/150f
         glUniform2f(uniform("viewScale"),span/w,span/h)

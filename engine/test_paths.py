@@ -70,6 +70,25 @@ class PathTest(unittest.TestCase):
         self.assertTrue(result["same_heat_order_per_tool"])
         self.assertTrue(result["same_command_counts"])
 
+    def test_one_empty_recipe_row(self):
+        settings = {k: [""] if ";" in v else [v.split(",")[0]]
+                    for k, v in self.base["settings"].items()}
+        settings.update(filament_colour=["#000000"], filament_type=["PLA"],
+                        enable_mixed_color_sublayer="0")
+        archive = io.BytesIO()
+        with zipfile.ZipFile(archive, "w") as z:
+            z.writestr("Metadata/project_settings.config", json.dumps(settings))
+        block = ["; CONFIG_BLOCK_START"]
+        for key, value in settings.items():
+            field = value if isinstance(value, str) else value[0] or '""'
+            block.append(f"; {key} = {field}")
+        block.append("; CONFIG_BLOCK_END")
+        self.file.write_text("\n".join(block))
+        verify_recipes(archive, self.file)
+        self.file.write_text("\n".join(block).replace('""', '1,2'))
+        with self.assertRaises(ValueError):
+            verify_recipes(archive, self.file)
+
     def test_edited_curve(self):
         project = dict(filament_map=["1", "2", "1"], filament_colour=["#000000", "#FFFFFF", "#999999"],
                        filament_type=["PLA"]*3, nozzle_temperature=["220", "210", "220"],

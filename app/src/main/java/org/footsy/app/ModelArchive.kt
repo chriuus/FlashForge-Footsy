@@ -20,7 +20,8 @@ private class Resource {
 }
 
 /** Read selected XML members in place. Never extract files or resolve external URLs. */
-internal class ModelArchive(private val zip: ZipFile, private val layout: Layout, private val colors: Int) {
+internal class ModelArchive(private val zip: ZipFile, private val layout: Layout, private val colors: Int,
+                            private val storage: MeshStorage) {
     private val resources = mutableMapOf<Key,Resource>()
     private val items = mutableListOf<Pair<Link,Int>>()
     private val plateFor = mutableMapOf<Pair<Int,Int>,Int>()
@@ -29,11 +30,11 @@ internal class ModelArchive(private val zip: ZipFile, private val layout: Layout
     private val paths = mutableSetOf<String>()
     private val read = mutableSetOf<String>()
     private var plates = 0
-    private var bytesLeft = 192L * 1024 * 1024
+    private var bytesLeft = MAX_XML
     private var vertices = 0
     private var faces = 0
     private var nibbles = 0
-    private var leaves = 5_000_000
+    private var leaves = 10_000_000
     private var topologyBudget = 32 * 1024 * 1024
     private var references = 0
     private var transformedVertices = 0
@@ -48,16 +49,21 @@ internal class ModelArchive(private val zip: ZipFile, private val layout: Layout
         xml(ROOT)
         require(items.isNotEmpty() && items.size <= 128)
         val groups = sortedMapOf<Int,MutableList<Placement>>()
+        val selections = mutableMapOf<Int,PlateSelection>()
+        val perPlate = mutableMapOf<Int,Int>()
         val columns = ceil(sqrt(max(1,plates).toDouble())).toInt()
         for ((item, instance) in items) {
             val id = item.key.id
             val plate = plateFor[id to instance] ?: if (plates <= 1) 1 else error("Unknown plate")
-            val x = ((plate-1)%columns)*layout.width*1.2f
-            val y = -((plate-1)/columns)*layout.depth*1.2f
+            val selected = selections.getOrPut(plate) { PlateSelection(plate,columns,layout) }
+            selected.instances.getOrPut(id) { mutableListOf() }.add(instance)
+            val x = selected.x.toFloat()
+            val y = selected.y.toFloat()
             val parts = mutableListOf<Mesh>()
             fun follow(link: Link, parents: List<Transform>) {
                 require(++traversals <= 1024 && parents.size < 16)
                 val k = link.key
+                selected.resources.getOrPut(k.file) { mutableSetOf() }.add(k.id)
                 if (k.file !in read) xml(k.file)
                 val resource = resources.getValue(k)
                 val chain = parents + link.transform
@@ -66,11 +72,13 @@ internal class ModelArchive(private val zip: ZipFile, private val layout: Layout
                     if ((id to k.id) in skip) return
                     require(resource.links.isEmpty())
                     transformedVertices += mesh.vertexCount
-                    require(transformedVertices <= 3_000_000)
+                    if (transformedVertices > 6_000_000) throw PreviewLimit("Too many repeated vertices in this project.")
                     val base = bases[id to k.id] ?: bases[id to 0] ?: 1
-                    val keep = mesh.topologyBytes <= topologyBudget
+                    val keep = mesh.topologyBytes <= topologyBudget && mesh.canSection
                     if (keep) topologyBudget -= mesh.topologyBytes
-                    val part = mesh.build(chain,x,y,base,colors,leaves,keep)
+                    val available = min(leaves,perPlate[plate] ?: storage.plateLimit)
+                    val part = mesh.build(chain,x,y,base,colors,available,keep)
+                    perPlate[plate] = available - part.data.capacity()/24
                     leaves -= part.data.capacity()/24
                     parts.add(part)
                 } else {
@@ -86,19 +94,21 @@ internal class ModelArchive(private val zip: ZipFile, private val layout: Layout
         }
         return groups.map { (number,objects) ->
             val tower = if (layout.tower) estimateTower(layout,number,objects) else null
-            Plate(number,objects,tower)
+            Plate(number,objects,tower).also { it.selection = selections.getValue(number) }
         }
     }
 
     private fun xml(file: String) {
         require(read.add(file) && read.size <= 130)
         val entry = requireNotNull(zip.getEntry(file))
-        require(entry.size in 1..bytesLeft && (file != META || entry.size <= 4_194_304))
+        if (entry.size > bytesLeft) throw PreviewLimit("Uncompressed model data exceeds 512 MiB.")
+        require(entry.size > 0 && (file != META || entry.size <= 4_194_304))
         bytesLeft -= entry.size
         parseCheckedXml(zip, entry, Handler(file))
     }
 
     companion object {
+        const val MAX_XML = 512L shl 20
         internal fun parseCheckedXml(zip: ZipFile, entry: java.util.zip.ZipEntry, handler: DefaultHandler) {
             val crc = CRC32()
             var left = entry.size
@@ -188,16 +198,16 @@ internal class ModelArchive(private val zip: ZipFile, private val layout: Layout
                 "mesh" -> {
                     val resource = requireNotNull(current)
                     require(resource.mesh == null)
-                    mesh = RawMesh()
+                    mesh = RawMesh(storage)
                     resource.mesh = mesh
                 }
                 "vertex" -> {
-                    require(++vertices <= 750_000)
+                    if (++vertices > 3_500_000) throw PreviewLimit("Project exceeds 3.5 million vertices.")
                     requireNotNull(mesh).vertex(a.getValue("x").toFloat(), a.getValue("y").toFloat(),
                         a.getValue("z").toFloat())
                 }
                 "triangle" -> {
-                    require(++faces <= 1_200_000)
+                    if (++faces > 6_000_000) throw PreviewLimit("Project exceeds 6 million source triangles.")
                     val code = a.getValue("paint_color") ?: a.getValue("slic3rpe:mmu_segmentation") ?: ""
                     nibbles += code.length
                     require(code.length <= 65536 && nibbles <= 16_000_000)

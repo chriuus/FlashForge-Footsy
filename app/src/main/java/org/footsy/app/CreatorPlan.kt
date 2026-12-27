@@ -6,7 +6,10 @@ import kotlin.math.*
 
 // Based on the AGPL FF-3MF-Converter config and paint rules. Tool numbers and
 // project rows are one-based. A tool permutation never permutes source paint.
-internal class CreatorPlan(val project: Project, used: Set<Int>, routes: Map<Int,Int> = emptyMap()) {
+internal class ToolLimit(val count: Int) : IllegalArgumentException("Requires $count physical tools")
+
+internal class CreatorPlan(val project: Project, used: Set<Int>, routes: Map<Int,Int> = emptyMap(),
+                           val selection: PlateSelection? = null) {
     val physical: List<ColorRow>
     val rows: List<ColorRow>
     val tools: List<Int>
@@ -14,14 +17,16 @@ internal class CreatorPlan(val project: Project, used: Set<Int>, routes: Map<Int
 
     init {
         val needed = mutableSetOf<Int>()
-        // Retain all recipes, including ones currently not painted.
-        for (id in used + project.mixes.map { it.id }) {
+        // Whole projects retain unused recipes. Separate plates need only their own dependencies.
+        val mixes = project.mixes.filter { selection == null || it.id in used }
+        for (id in used + mixes.map { it.id }) {
             require(id in 1..project.rows.size)
             needed.addAll(project.rows[id-1].recipe?.ids ?: listOf(id))
         }
         physical = project.physical.filter { it.id in needed }
-        require(physical.size in 1..4) { "Requires ${physical.size} physical tools" }
-        rows = physical + project.mixes
+        if (physical.size > 4) throw ToolLimit(physical.size)
+        require(physical.isNotEmpty())
+        rows = physical + mixes
         require(rows.size <= 32) { "Orca paint supports at most 32 rows" }
         rows.forEachIndexed { i, row -> remap[row.id] = i+1 }
         val heads = if (routes.isEmpty()) physical.mapIndexed { i, row -> row.id to i+1 }.toMap() else routes

@@ -12,7 +12,7 @@ data class Gradient(val range: List<Double>, val curve: String, val perPart: Boo
 data class Recipe(val ids: List<Int>, val ratios: List<Double>, val gradient: Gradient?)
 data class ColorRow(val id: Int, val hex: String, val material: String, val recipe: Recipe?)
 data class Project(val rows: List<ColorRow>, val sublayers: Boolean, val layout: Layout = Layout(),
-                   val plates: List<Plate> = emptyList(), val previewError: Boolean = false) {
+                   val plates: List<Plate> = emptyList(), val previewError: Boolean = false, val previewIssue: String? = null) {
     val physical = rows.filter { it.recipe == null }
     val mixes = rows.filter { it.recipe != null }
     val gradients = mixes.count { it.recipe?.gradient != null }
@@ -65,7 +65,10 @@ object ProjectReader {
         else try {
             project.mixes.forEach { it.recipe?.gradient?.weights() }
             val layout = Layout.read(text)
-            project.copy(layout = layout, plates = ModelArchive(zip, layout, project.rows.size).load())
+            project.copy(layout = layout, plates = ModelArchive(zip, layout, project.rows.size,
+                MeshStorage(copy.parentFile)).load())
+        } catch (e: PreviewLimit) {
+            project.copy(previewError = true, previewIssue = e.message)
         } catch (_: Exception) {
             project.copy(previewError = true)
         }

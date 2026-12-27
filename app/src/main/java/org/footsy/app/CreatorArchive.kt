@@ -26,17 +26,35 @@ internal object CreatorArchive {
     private val identifiers = setOf("object_id","instance_id","identify_id","plater_id")
     data class Result(val file: File, val physical: Int, val mixes: Int, val notes: Set<String>)
 
-    fun convert(input: File, target: JsonObject, job: File, routes: Map<Int,Int> = emptyMap()): Result {
+    fun convert(input: File, target: JsonObject, job: File, routes: Map<Int,Int> = emptyMap(),
+                plate: Int? = null): Result {
         val project = input.inputStream().use { ProjectReader.inspect(it, job) }
         require(!project.previewError && project.plates.isNotEmpty())
-        return rebuild(input, project, target, job, routes)
+        return rebuild(input, project, target, job, routes, plate)
     }
 
-    internal fun prepare(zip: ZipFile, project: Project, routes: Map<Int,Int> = emptyMap()): Pair<CreatorPlan,JsonObject> {
-        require(project.plates.isNotEmpty() && project.plates.all { p -> p.objects.all { it.initial.onBed() } }) {
-            "The layout needs placement review on the Creator bed"
+    internal class Index(val project: Project, val source: JsonObject) {
+        val global = mutableSetOf<Int>()
+        val byObject = mutableMapOf<Int,MutableSet<Int>>()
+        val byPlate = mutableMapOf<Int,MutableSet<Int>>()
+
+        fun plan(number: Int?, routes: Map<Int,Int> = emptyMap()): CreatorPlan {
+            val scoped = if (number == null) project else
+                project.copy(plates = listOf(project.plates.single { it.number == number }))
+            require(scoped.plates.isNotEmpty() && scoped.plates.all { p -> p.objects.all { it.initial.onBed() } }) {
+                "The layout needs placement review on the Creator bed"
+            }
+            if (scoped.plates.size > 1) require(project.layout.width == 256f && project.layout.depth == 256f)
+            val selection = if (number == null) null else requireNotNull(scoped.plates.single().selection)
+            val used = scoped.plates.flatMap { it.colors }.toMutableSet()
+            used.addAll(global)
+            for ((id, refs) in byObject) if (selection == null || id in selection.instances) used.addAll(refs)
+            for ((id, refs) in byPlate) if (number == null || id == number) used.addAll(refs)
+            return CreatorPlan(scoped, used, routes, selection)
         }
-        if (project.plates.size > 1) require(project.layout.width == 256f && project.layout.depth == 256f)
+    }
+
+    internal fun index(zip: ZipFile, project: Project): Index {
         val settings = requireNotNull(zip.getEntry(CONFIG))
         require(settings.size in 1..2097152)
         val source = zip.getInputStream(settings).use { stream ->
@@ -46,8 +64,8 @@ internal object CreatorArchive {
             require(java.util.zip.CRC32().apply { update(bytes) }.value == settings.crc)
             JsonParser.parseString(bytes.decodeToString(throwOnInvalidSequence = true)).asJsonObject
         }
-        val used = project.plates.flatMap { it.colors }.toMutableSet()
-        fun use(value: String) {
+        val index = Index(project, source)
+        fun use(value: String, used: MutableSet<Int> = index.global) {
             val id = value.toInt()
             require(id in 0..project.rows.size)
             if (id != 0) used.add(id)
@@ -57,19 +75,26 @@ internal object CreatorArchive {
         require(meta.size in 1..4194304)
         var plateCount = 0
         ModelArchive.parseCheckedXml(zip, meta, object : DefaultHandler() {
+            var refs = index.global
             override fun startElement(uri: String?, local: String?, q: String, a: Attributes) {
-                if (q == "plate") plateCount++
+                if (q == "plate") refs = index.byPlate.getOrPut(++plateCount) { mutableSetOf() }
+                if (q == "object") refs = index.byObject.getOrPut(a.getValue("id").toInt()) { mutableSetOf() }
                 if (q == "metadata" && (a.getValue("key") == "extruder" ||
-                        a.getValue("key") in ProcessRules.references)) use(a.getValue("value"))
+                        a.getValue("key") in ProcessRules.references)) use(a.getValue("value"), refs)
+            }
+            override fun endElement(uri: String?, local: String?, q: String) {
+                if (q == "plate" || q == "object") refs = index.global
             }
         })
         require(project.plates.map { it.number } == (1..plateCount).toList()) { "Missing plate membership" }
-        return CreatorPlan(project, used, routes) to source
+        return index
     }
 
     internal fun rebuild(input: File, project: Project, target: JsonObject, job: File,
-                         routes: Map<Int,Int> = emptyMap()): Result = ZipFile(input).use { zip ->
-        val (plan, source) = prepare(zip, project, routes)
+                         routes: Map<Int,Int> = emptyMap(), plate: Int? = null): Result = ZipFile(input).use { zip ->
+        val index = index(zip, project)
+        val source = index.source
+        val plan = index.plan(plate, routes)
         val notes = sortedSetOf<String>()
         if (project.physical.size > plan.physical.size)
             notes.add("Removed ${project.physical.size-plan.physical.size} unused filament definition(s).")
@@ -87,14 +112,14 @@ internal object CreatorArchive {
                     dest.closeEntry()
                 }
                 val paths = linkedSetOf<String>()
-                var budget = 192L shl 20
+                var budget = ModelArchive.MAX_XML
                 fun xml(name: String) = entry(name) {
                     val part = requireNotNull(zip.getEntry(name))
                     require(part.size in 1..budget)
                     budget -= part.size
                     writer.write(HEADER)
                     ModelArchive.parseCheckedXml(zip, part, CleanXml(writer, name == META, name == ROOT,
-                        plan, paths, notes))
+                        plan, paths, notes, name))
                 }
                 xml(ROOT)
                 val done = mutableSetOf<String>()
@@ -119,7 +144,7 @@ internal object CreatorArchive {
                 links("_rels/.rels", listOf(ROOT))
                 links("3D/_rels/3dmodel.model.rels", paths)
             }
-            Result(output, plan.physical.size, project.mixes.size, notes)
+            Result(output, plan.physical.size, plan.rows.size-plan.physical.size, notes)
         } catch (failure: Throwable) {
             output.delete()
             throw failure
@@ -137,7 +162,39 @@ internal object CreatorArchive {
 
     private class CleanXml(val w: Writer, val meta: Boolean, val root: Boolean,
                            val plan: CreatorPlan, val paths: MutableSet<String>,
-                           val notes: MutableSet<String>) : DefaultHandler() {
+                           val notes: MutableSet<String>, val file: String) : DefaultHandler() {
+        private val selection = plan.selection
+        private var skipping = 0
+        private val occurrences = mutableMapOf<Int,Int>()
+        private var objectId: Int? = null
+        private var instanceId: Int? = null
+
+        private fun selected(s: PlateSelection, q: String, a: Attributes): Boolean = when {
+            meta && q == "plate" -> plate == s.number
+            meta && q == "object" -> a.getValue("id").toInt() in s.instances
+            meta && q == "assemble_item" -> {
+                val obj = a.getValue("object_id").toInt()
+                val instance = a.getValue("instance_id")?.toInt()
+                obj in s.instances && (instance == null || instance in s.instances.getValue(obj))
+            }
+            !meta && q == "object" -> a.getValue("id").toInt() in s.resources.getValue(file)
+            !meta && q == "item" -> {
+                require(root)
+                val obj = a.getValue("objectid").toInt()
+                val instance = occurrences[obj] ?: 0
+                occurrences[obj] = instance + 1
+                instance in s.instances[obj].orEmpty()
+            }
+            else -> true
+        }
+
+        private fun transform(a: Attributes, rebase: Boolean) {
+            val raw = a.getValue("transform")
+            if (selection != null && rebase) {
+                val t = vector(raw ?: "1 0 0 0 1 0 0 0 1 0 0 0",12)
+                attr("transform",vector(selection.local(t),12))
+            } else if (raw != null) attr("transform",vector(raw,12))
+        }
         private var depth = 0
         private var plate = 0
         private fun attr(key: String, value: String) {
@@ -150,6 +207,12 @@ internal object CreatorArchive {
 
         override fun startElement(uri: String?, local: String?, q: String, a: Attributes) {
             require(++depth <= 64 && a.length <= 96)
+            if (skipping > 0) return
+            if (meta && q == "plate") plate++
+            if (selection != null && !selected(selection,q,a)) {
+                skipping = depth
+                return
+            }
             if (depth == 1) require(q == if (meta) "config" else "model")
             if (q == "metadata") {
                 if (meta) metadata(a)
@@ -160,7 +223,7 @@ internal object CreatorArchive {
             w.write(q)
             if (meta) when (q) {
                 in metaTags -> Unit
-                "plate" -> plate++
+                "plate" -> Unit
                 "object" -> id(a, "id")
                 "part" -> {
                     id(a, "id")
@@ -169,8 +232,14 @@ internal object CreatorArchive {
                     attr("subtype", type)
                 }
                 "assemble_item" -> {
-                    for (k in listOf("object_id","instance_id","volume_id")) if (a.getValue(k) != null) id(a,k)
-                    a.getValue("transform")?.let { attr("transform", vector(it,12)) }
+                    for (k in listOf("object_id","volume_id")) if (a.getValue(k) != null) id(a,k)
+                    val instance = a.getValue("instance_id")?.toInt()
+                    if (instance != null) {
+                        require(instance >= 0)
+                        val mapped = selection?.index(a.getValue("object_id").toInt(),instance) ?: instance
+                        attr("instance_id",mapped.toString())
+                    }
+                    transform(a,instance != null && a.getValue("volume_id") == null)
                     a.getValue("offset")?.let { attr("offset", vector(it,3)) }
                 }
                 else -> error("Unsupported model setting element")
@@ -189,7 +258,7 @@ internal object CreatorArchive {
                         paths.add(path)
                         attr("p:path","/$path")
                     }
-                    a.getValue("transform")?.let { attr("transform",vector(it,12)) }
+                    transform(a,q == "item")
                     if (q == "item") {
                         require((a.getValue("printable") ?: "1") == "1")
                         attr("printable","1")
@@ -236,6 +305,11 @@ internal object CreatorArchive {
         private fun metadata(a: Attributes) {
             val key = a.getValue("key") ?: return
             val value = a.getValue("value") ?: return
+            if (selection != null) when (key) {
+                "plater_id" -> return field(key,"1")
+                "object_id" -> objectId = value.toInt()
+                "instance_id" -> { instanceId = value.toInt(); return }
+            }
             when (key) {
                 "extruder" -> field(key,plan.id(value.toInt()).toString())
                 "matrix" -> field(key,vector(value,16))
@@ -251,7 +325,18 @@ internal object CreatorArchive {
             }
         }
         override fun endElement(uri: String?, local: String?, q: String) {
+            if (skipping > 0) {
+                if (depth == skipping) skipping = 0
+                depth--
+                return
+            }
             depth--
+            if (meta && selection != null && q == "model_instance") {
+                val mapped = selection.index(requireNotNull(objectId),instanceId ?: 0)
+                field("instance_id",mapped.toString())
+                objectId = null
+                instanceId = null
+            }
             if (q != "metadata" && !(meta && q == "mesh_stat")) w.write("</$q>")
         }
     }

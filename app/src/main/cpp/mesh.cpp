@@ -15,9 +15,10 @@ Point mid(Point a, Point b) {
 struct Vertex { int16_t x,y,z,id; };
 static_assert(sizeof(Vertex)==8);
 struct Invalid {};
+struct Limit {};
 void check(bool valid) { if (!valid) throw Invalid{}; }
 struct Decoder {
-    const std::vector<jbyte>& codes;
+    const jbyte* codes;
     int cursor, start, base, colors, limit, count;
     Vertex* output;
     std::vector<jint>& used;
@@ -29,7 +30,8 @@ struct Decoder {
         return n;
     }
     void leaf(Point a, Point b, Point c, int id) {
-        check(id >= 1 && id <= colors && count < limit);
+        check(id >= 1 && id <= colors);
+        if (count >= limit) throw Limit{};
         used[id] = 1;
         if (output) {
             for (auto p : {a,b,c}) {
@@ -71,21 +73,22 @@ struct Decoder {
 // First pass validates and measures the stream. The second pass writes into
 // an exactly sized JVM-owned buffer, with no native pointers kept across calls.
 extern "C" JNIEXPORT jint JNICALL
-Java_org_footsy_app_Geometry_expand(JNIEnv* env, jobject, jfloatArray xyz, jintArray indices,
-                                   jbyteArray paint, jint base, jintArray usage,
+Java_org_footsy_app_Geometry_expand(JNIEnv* env, jobject, jobject xyz, jobject indices,
+                                   jobject paint, jint base, jintArray usage,
                                    jint budget, jobject destination) {
     try {
-        const int nv=env->GetArrayLength(xyz), nf=env->GetArrayLength(indices);
-        const int np=env->GetArrayLength(paint), nc=env->GetArrayLength(usage);
-        check(nv%3==0 && nf%4==0 && nc>=2 && nc<=273 && budget>0 && budget<=5000000);
-        std::vector<float> coords(nv);
-        std::vector<jint> faces(nf), used(nc,0);
-        std::vector<jbyte> bytes(np);
-        env->GetFloatArrayRegion(xyz,0,nv,coords.data());
-        env->GetIntArrayRegion(indices,0,nf,faces.data());
-        if (np) env->GetByteArrayRegion(paint,0,np,bytes.data());
-        if (env->ExceptionCheck()) return -1;
-        for (float x : coords) check(std::isfinite(x) && std::abs(x)<511);
+        const auto vb=env->GetDirectBufferCapacity(xyz), fb=env->GetDirectBufferCapacity(indices);
+        const auto np=env->GetDirectBufferCapacity(paint);
+        check(vb>0 && vb<=3500000*12 && vb%12==0 && fb>0 && fb<=6000000*16 && fb%16==0);
+        check(np>=0 && np<=16000000);
+        const int nv=vb/4, nf=fb/4, nc=env->GetArrayLength(usage);
+        check(nc>=2 && nc<=273 && budget>0 && budget<=5000000);
+        const auto* coords=static_cast<const float*>(env->GetDirectBufferAddress(xyz));
+        const auto* faces=static_cast<const jint*>(env->GetDirectBufferAddress(indices));
+        const auto* bytes=static_cast<const jbyte*>(env->GetDirectBufferAddress(paint));
+        check(coords && faces && (!np || bytes));
+        std::vector<jint> used(nc,0);
+        for (int i=0; i<nv; ++i) check(std::isfinite(coords[i]) && std::abs(coords[i])<511);
         auto point=[&](int index) {
             check(index>=0 && index<nv/3);
             return Point{coords[index*3],coords[index*3+1],coords[index*3+2]};
@@ -111,5 +114,6 @@ Java_org_footsy_app_Geometry_expand(JNIEnv* env, jobject, jfloatArray xyz, jintA
         check(end==np);
         env->SetIntArrayRegion(usage,0,nc,used.data());
         return d.count;
-    } catch (...) { return -1; }
+    } catch (Limit&) { return -2; }
+      catch (...) { return -1; }
 }

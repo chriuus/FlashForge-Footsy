@@ -10,6 +10,34 @@ import java.util.zip.ZipOutputStream
 
 // Device tests use the installed SDK's platform runner and never access a printer.
 class MeshTest : InstrumentationTestCase() {
+    fun testLargeMeshUsesPageableBuffersAndHonorsBudget() {
+        val cache = instrumentation.targetContext.cacheDir
+        if (cache.usableSpace < (640L shl 20)) return
+        val directory = java.nio.file.Files.createTempDirectory(cache.toPath(),"large-").toFile()
+        try {
+            val storage = MeshStorage(directory)
+            val count = storage.plateLimit
+            val source = RawMesh(storage)
+            source.vertex(0f,0f,0f)
+            source.vertex(10f,0f,0f)
+            source.vertex(0f,10f,0f)
+            repeat(count) { source.face(0,1,2,"") }
+            assertTrue(runCatching {
+                source.build(emptyList(),0f,0f,1,1,count-1,false)
+            }.exceptionOrNull() is PreviewLimit)
+            val mesh = source.build(emptyList(),0f,0f,1,1,count,false)
+            assertEquals(count,mesh.sourceFaces)
+            assertEquals(24*count,mesh.data.capacity())
+            assertEquals(1,mesh.data.getShort(mesh.data.capacity()-2).toInt())
+            assertTrue(directory.listFiles()!!.isEmpty())
+            instrumentation.sendStatus(2,android.os.Bundle().apply {
+                putString("stream","Preview stress test: $count triangles\n")
+            })
+        } finally {
+            check(directory.deleteRecursively())
+        }
+    }
+
     private fun ringMesh(hole: Boolean = false, omitSide: Boolean = false): Mesh {
         val source = RawMesh()
         fun shell(start: Int, lo: Float, hi: Float) {

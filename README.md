@@ -4,9 +4,9 @@ FlashForge Footsy is an independent Android app for inspecting the colors in Bam
 
 ## What works today
 
-**0.5.0-dev** adds offline Creator 5 conversion for local builds with reviewed profiles. Select a local 3MF up to 128 MiB. Footsy opens supported geometry in a temporary layout editor on a 256 mm Creator 5 bed. The filament inspector shows physical definitions, fixed mixes, gradient direction, per-part flags and mixed sublayer status. The app requests no Android permissions.
+**0.5.1-dev** previews larger meshes and supports separate plate exports in local builds with reviewed Creator 5 profiles. Select a local 3MF up to 128 MiB. Footsy opens supported geometry in a temporary layout editor on a 256 mm Creator 5 bed. The filament inspector shows physical definitions, fixed mixes, gradient direction, per-part flags and mixed sublayer status. The app requests no Android permissions.
 
-The plate lists source slots referenced by the visible mesh, including recipe dependencies. Filaments lists all definitions, including unused colors. In a profile-enabled build, choose the physical tools under **Filaments** and tap **Save Creator 5 copy**. Look in **Downloads/Footsy**. The export uses the original placements and a fitted tower. Preview moves and bin mode remain temporary. Verify the copy in Orca before printing. See [conversion setup and limitations](docs/CONVERSION.md).
+The plate lists source slots referenced by the visible mesh, including recipe dependencies. Filaments lists all definitions, including unused colors. In a profile-enabled build, choose the physical tools under **Filaments** and tap **Save Creator 5 copy**. For projects with more than four colors across plates, use **Next plate** and then **Filaments**. If the combined project needs more than four tools, save one plate at a time. **Change selection** shows the tool count for each plate. Look in **Downloads/Footsy**. The export uses the original placements and a fitted tower. Preview moves and bin mode remain temporary. Verify the copy in Orca before printing. See [conversion setup and limitations](docs/CONVERSION.md).
 
 ## Roadmap
 
