@@ -1,6 +1,16 @@
 # FlashForge Footsy
 
-FlashForge Footsy is an independent Android app for inspecting the colors in Bambu Studio 3MF files. Our goal is to prepare and print MakerWorld projects from a phone on the Flashforge Creator 5 and Creator 5 Pro running OpenCreator.
+**Find it on MakerWorld, open it in Footsy, print it on your Creator 5.**
+
+FlashForge Footsy is an independent Android app that aims to give Flashforge Creator 5 and Creator 5 Pro owners running [OpenCreator](https://opencreatorcfw.github.io/) firmware what Bambu Handy gives Bambu owners: one place to find a model, print it and keep an eye on it, straight from a phone.
+
+- **Simple mode.** Browse MakerWorld, open a model in Footsy, match its colors to your spools and print.
+- **Smart conversion.** Bambu projects are adapted to the Creator 5's four toolheads while keeping the author's colors, painting, color mixes and compatible settings. When a model needs more colors than the printer has, Footsy explains the options instead of silently changing it.
+- **Advanced mode.** More of what OrcaSlicer and OpenCreator offer, for the same project.
+- **Monitoring.** Camera, progress and failure alerts, at home or away.
+- **Printer safety first.** Orca generates the toolpaths and OpenCreator runs the machine. Footsy does not write its own movement code. See [printer safety](docs/PROJECT.md#printer-safety).
+
+> **Early development.** That is the goal, not the current state. Today Footsy opens and previews downloaded 3MF files. Private development builds also convert and slice them on the phone. MakerWorld browsing, printing and monitoring are not built yet, and nothing has been tested on a printer.
 
 ## What works today
 
@@ -11,6 +21,8 @@ The plate lists source slots referenced by the visible mesh, including recipe de
 With the local engine, **Slice plate** appears below the save button. It converts the selected plate, runs Orca in a separate process with progress and **Cancel slicing**, and reports time, layers, filament per tool, tool selections and warnings. The sliced file stays private to the app. There is no layer viewer, export or printing yet. See [conversion setup and limitations](docs/CONVERSION.md).
 
 ## Roadmap
+
+Planned order: a preview of the real sliced layers, a supervised first print, sharing from MakerWorld in the browser, reading the loaded spools, then printing and monitoring from the app. A redesigned Simple and Advanced interface comes with those steps. The current screens are placeholders.
 
 Footsy is moving to [OrcaStudio Android](https://github.com/BaIanced/OrcaStudio-Android) and its upstream OrcaSlicer engine. The [developer-only engine test](engine/README.md) sliced nine reviewed converted plates on Android, including painted models with mixed filaments and gradients. See [comparison results and limitations](docs/ENGINE.md#converted-3mf-experiments). The existing section and wall views are frozen experiments. The next preview will use Orca's generated toolpaths.
 

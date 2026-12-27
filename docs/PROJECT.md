@@ -2,6 +2,25 @@
 
 Keep this file current when a product decision changes. Move implemented features into the README only after verifying them. Document a changed decision here with its reason, alternatives considered and test evidence.
 
+## The goal
+
+Footsy is a replacement for Bambu Handy for people who run OpenCreator on a Creator 5 or Creator 5 Pro. It is a one-stop shop: find a model on MakerWorld, open it in Footsy and print it. Simple mode should feel like Handy. Advanced mode adds more of Orca and OpenCreator, including camera and failure detection. The conversion proven in the desktop converter, including complex color mixing, is a core part of the app. Models made for more colors or toolheads than the Creator 5 has must be handled intelligently, with the choices explained.
+
+The interface is open to a full redesign. Nothing about the current screens is settled.
+
+## Printer safety
+
+A bad file can crash a nozzle and damage a printer. OpenCreator's team designed its start, tool change and end handling to prevent that, so Footsy stays inside it.
+
+1. **Orca writes the toolpaths.** Footsy never writes, edits or reorders movement commands.
+2. **OpenCreator runs the machine.** It owns [homing, leveling, nozzle height, purging, docking and parking](https://opencreatorcfw.github.io/reference/print-workflow/print-start/) and the [end of the print](https://opencreatorcfw.github.io/reference/print-workflow/stop-and-cancel/). Footsy adds none of these.
+3. **Downloaded machine code is discarded.** Scripts, temperatures and machine limits in a MakerWorld file are replaced by the reviewed Creator 5 profile.
+4. **Only known commands.** Before Footsy can send any file, it must check it against a list of allowed commands, the bed and height limits, and temperature and speed limits, and refuse anything else. Not built yet.
+5. **First prints are supervised** and small, with someone at the printer ready to stop it.
+6. **Nothing starts on its own.** Every print needs explicit approval. Firmware settings and calibration are never changed.
+
+Evidence on 2026-12-26: four phone slices (one color, four colors, and two painted mixed-color models) used exactly the same set of commands as desktop Orca 2.5.4 slices of matching projects. None contained homing, Z offset, calibration, firmware or lane-mapping commands. All moves stayed within the 256 mm volume, at or above the 0.2 mm first layer and at or below 500 mm/s, against a 600 mm/s profile limit. This checks commands and limits. It does not prove tool clearance or a safe print.
+
 ## What we agreed for the first release
 
 | Decision | User experience and reason |
@@ -10,7 +29,7 @@ Keep this file current when a product decision changes. Move implemented feature
 | Standalone Android | The phone imports, converts, slices, previews and controls the job. Benchmark on a recent high-performance Android device. A PC is optional infrastructure for secure remote access. Desktop slicing stays on hold until we measure real performance. |
 | Creator family first | Support the standard OpenCreator Creator 5 with four 0.4 mm tools first. Verify the Pro independently, including its chamber controls. Keep the printer interface extensible for other Klipper machines. |
 | Simple and Advanced | Simple mode starts from the author's profile, shows changes and offers a short route to the preview. Advanced exposes compatible Orca process, filament, placement and purge controls progressively. Both modes use one project and the same checks. |
-| Signed-in MakerWorld | Use a browser-backed tab and Open / Share to Footsy. Keep the session in the browser. Test link handling and file handoff across Android browsers. Local files should work without an account. |
+| Signed-in MakerWorld | MakerWorld should feel built in. Its mobile site already works well, so start there: use a browser-backed tab and Open / Share to Footsy. Keep the session in the browser. Test link handling and file handoff across Android browsers. Local files should work without an account. |
 | Preserve the original | Edit a working copy. Save as a new project with a distinct name. Preserve undo and reset. Recoloring, editing recipes and adding text are future features. Keep the user's download available for comparison. |
 | Slicing in a disposable process | Orca runs one job at a time in its own process with progress and cancel. A crash or low memory ends the job and leaves the project open. Results belong to one plate and tool choice and are marked stale when either changes. The app identity is shared, so this is containment, not a sandbox. |
 | Rows follow tools | A color is written on the project row of its chosen tool because Orca derives T numbers from rows. Recording the choice only in filament_map had no effect. |
