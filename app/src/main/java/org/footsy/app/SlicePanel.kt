@@ -33,7 +33,7 @@ internal class SlicePanel(private val host: MainActivity, private val project: P
     }
 
     private fun current(input: SliceJobs.Input?) = input != null && input.export === export &&
-        input.plate == option.plate && input.tools == option.tools.toList()
+        input.plate == option.plate && input.choice == option.choice
 
     fun refresh() {
         val state = SliceJobs.state
@@ -63,13 +63,16 @@ internal class SlicePanel(private val host: MainActivity, private val project: P
             return
         }
         if (mine) when (state) {
-            is SliceJobs.Done -> report(state.report, SliceJobs.input!!)
+            is SliceJobs.Done -> {
+                report(state.report, SliceJobs.input!!)
+                if (state.paths != null) action(R.string.view_layers, true) { host.showLayers() }
+            }
             is SliceJobs.Failed -> with(host) { label("Couldn’t slice this plate. " + state.message, 14, amber) }
             SliceJobs.Canceled -> with(host) { label("Slicing canceled. Nothing was saved.", 14) }
             else -> Unit
         } else if (state is SliceJobs.Done && SliceJobs.input?.export === export)
             with(host) { label("The plate or tools changed since the last slice. Slice again to update it.", 14, amber) }
-        action(R.string.slice_plate, true) {
+        action(R.string.slice_plate, !(mine && state is SliceJobs.Done && state.paths != null)) {
             if (option.plate == null && project.plates.size > 1)
                 AlertDialog.Builder(context).setTitle("Slice which plate?")
                     .setItems(project.plates.map { "Plate ${it.number}" }.toTypedArray()) { _, i ->
@@ -81,7 +84,7 @@ internal class SlicePanel(private val host: MainActivity, private val project: P
 
     private fun start(number: Int) {
         if (!SliceJobs.working)
-            SliceJobs.start(context, SliceJobs.Input(export, project, option.plate, number, option.tools.toList()))
+            SliceJobs.start(context, SliceJobs.Input(export, project, option.plate, number, option.choice!!))
     }
 
     private fun progress(state: SliceJobs.Working) {
@@ -106,7 +109,7 @@ internal class SlicePanel(private val host: MainActivity, private val project: P
         label("${r.time}  ·  ${r.layers} layers  ·  %.1f g".format(r.grams), 17, mint, true)
         for (use in r.uses) addView(LinearLayout(context).apply {
             gravity = Gravity.CENTER_VERTICAL
-            val slot = option.slots.getOrNull(option.tools.indexOf(use.row))
+            val slot = input.choice.leads[use.row]?.let { project.rows[it - 1] }
             addView(View(context).apply {
                 background = shape(Color.parseColor(slot?.hex?.take(7) ?: "#808080"), 7)
             }, dp(26), dp(26))
@@ -114,6 +117,8 @@ internal class SlicePanel(private val host: MainActivity, private val project: P
                 (if (use.tower >= .05) "  ·  %.1f g tower".format(use.tower) else "") +
                 (if (use.support >= .05) "  ·  %.1f g support".format(use.support) else ""), 15, Color.WHITE)
         }, LayoutParams(-1, -2).apply { bottomMargin = dp(4) })
+        if (input.choice.merged.isNotEmpty())
+            label("${input.choice.tools.size} source colors printed with ${input.choice.leads.size} spools", 14)
         if (r.toolCommands > 0) label("${r.toolCommands} tool selections" +
             (r.firstRow?.let { "  ·  model starts with Tool $it" } ?: ""), 14)
         if (r.outside) label("Some paths leave the build area. Don’t print this slice.", 14, amber)

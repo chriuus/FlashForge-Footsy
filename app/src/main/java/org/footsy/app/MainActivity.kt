@@ -22,7 +22,7 @@ class MainActivity : Activity() {
     private var viewport: PlateView? = null
     private var unregisterBack: (() -> Unit)? = null
     internal fun dp(n: Int) = (n * resources.displayMetrics.density).roundToInt()
-    private fun loading(message: Int) = LinearLayout(this).apply {
+    internal fun loading(message: Int) = LinearLayout(this).apply {
         orientation = LinearLayout.HORIZONTAL
         gravity = Gravity.CENTER
         accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
@@ -106,7 +106,8 @@ class MainActivity : Activity() {
             conversion = export
             render(project)
             val index = savedInstanceState?.getInt("plate",-1) ?: -1
-            if (index in project.plates.indices) showPlate(project,index)
+            if (savedInstanceState?.getBoolean("layers") == true) showLayers()
+            else if (index in project.plates.indices) showPlate(project,index)
         }
     }
 
@@ -115,6 +116,7 @@ class MainActivity : Activity() {
     private var conversion: CreatorExport? = null
     override fun onSaveInstanceState(outState: Bundle) {
         viewport?.let { outState.putInt("plate",displayed?.plates?.indexOf(it.plate) ?: -1) }
+        outState.putBoolean("layers",layers != null)
         super.onSaveInstanceState(outState)
     }
     @Deprecated("Platform retention for this small read-only screen")
@@ -228,42 +230,30 @@ class MainActivity : Activity() {
             label(export.message,14,Color.parseColor("#FFCE89"))
             return@with
         }
-        label("${export.slots.size}/4 tools  ·  ${export.selected.mixes} mixes  ·  ${export.message}",15,mint)
-        label("Match each source color to its loaded tool. Choosing an occupied tool swaps the assignments.",14)
-        val choices = mutableListOf<Button>()
+        val combine = export.slots.size > 4
+        if (combine) {
+            label("${export.slots.size} colors on 4 tools",18,Color.WHITE,true)
+            label("The Creator 5 loads four spools, so some colors have to share. Footsy picked the four that change " +
+                "this model least. Tap a color to change it, then check the 3D view.",14,Color.parseColor("#FFCE89"))
+        } else label("Match each source color to its loaded tool. Tap a color to move it or share a tool.",14)
+        val counts = label("",15,mint)
         val slicer = if (SliceEngine.available(context)) SlicePanel(this@MainActivity, project, export) else null
-        fun refresh() = choices.forEachIndexed { i, b -> b.text = getString(R.string.choose_tool,export.tools[i]) }
-        export.slots.forEachIndexed { index, row ->
-            val line = LinearLayout(context).apply {
-                gravity = Gravity.CENTER_VERTICAL
-                addView(View(context).apply {
-                    background = shape(Color.parseColor(row.hex.take(7)), 7)
-                },dp(32),dp(32))
-                label("   #${row.id}    ${row.hex}",15,Color.WHITE)
-                addView(View(context), LinearLayout.LayoutParams(0,1,1f))
-                val choice = Button(context).apply {
-                    isAllCaps = false
-                    setTextColor(mint)
-                    background = shape(Color.parseColor("#20373F"),12)
-                    setOnClickListener {
-                        android.app.AlertDialog.Builder(context)
-                            .setTitle("Tool for #${row.id}   ${row.hex}")
-                            .setSingleChoiceItems(arrayOf("Tool 1","Tool 2","Tool 3","Tool 4"),
-                                export.tools[index]-1) { dialog, selected ->
-                                val other = export.tools.indexOf(selected+1)
-                                if (other >= 0) export.tools[other] = export.tools[index]
-                                export.tools[index] = selected+1
-                                refresh()
-                                slicer?.refresh()
-                                dialog.dismiss()
-                            }.show()
-                    }
-                }
-                choices.add(choice)
-                addView(choice,dp(102),dp(48))
-            }
-            addView(line,LinearLayout.LayoutParams(-1,-2).apply { bottomMargin = dp(6) })
+        val colors = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
+        addView(colors)
+        var locked = false
+        fun refresh() {
+            val choice = export.choice!!
+            counts.text = listOfNotNull("${choice.leads.size}/4 tools", choice.merged.size.takeIf { it > 0 }?.let { "$it combined" },
+                "${export.selected.mixes} mixes", export.message).joinToString("  ·  ")
+            colors.removeAllViews()
+            for (row in export.slots) colors.addView(colorRow(project, export, row) {
+                export.selected.choice = it
+                refresh()
+                slicer?.refresh()
+            }.apply { isEnabled = !locked; alpha = if (locked) .5f else 1f },
+                LinearLayout.LayoutParams(-1,-2).apply { bottomMargin = dp(6) })
         }
+        fun lockColors(on: Boolean) { locked = on; refresh() }
         refresh()
         label("Uses the file’s original layout and a fitted prime tower for multiple tools. Preview edits stay here. Review the saved copy in Orca before printing.",14)
         val status = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
@@ -273,23 +263,23 @@ class MainActivity : Activity() {
             background = shape(mint,14)
             setTextColor(Color.parseColor("#102329"))
             setOnClickListener {
-                val routes = export.slots.mapIndexed { i, row -> row.id to export.tools[i] }.toMap()
+                val choice = export.choice!!
                 open.isEnabled = false
                 selector?.isEnabled = false
                 preview.isEnabled = false
                 isEnabled = false
-                choices.forEach { it.isEnabled = false }
+                lockColors(true)
                 status.removeAllViews()
                 status.addView(loading(R.string.converting_project))
                 worker.execute {
-                    val result = runCatching { export.save(applicationContext, project, routes, plate) }
+                    val result = runCatching { export.save(applicationContext, project, choice, plate) }
                     runOnUiThread {
                         if (isDestroyed || isFinishing) return@runOnUiThread
                         open.isEnabled = true
                         selector?.isEnabled = true
                         preview.isEnabled = true
                         isEnabled = true
-                        choices.forEach { it.isEnabled = true }
+                        lockColors(false)
                         status.removeAllViews()
                         result.onSuccess { status.label(it.summary,14,mint) }.onFailure {
                             status.label("Couldn’t create a copy. Reopen the original and check its geometry, tower clearance and available storage.",14,Color.parseColor("#FFCE89"))
@@ -301,13 +291,97 @@ class MainActivity : Activity() {
         addView(save,LinearLayout.LayoutParams(-1,dp(52)).apply { setMargins(0,dp(8),0,dp(8)) })
         addView(status)
         slicer?.let {
-            lock = { active -> (choices + listOfNotNull(selector, save)).forEach {
-                it.isEnabled = !active
-                it.alpha = if (active) .5f else 1f
-            } }
+            lock = { active ->
+                listOfNotNull(selector, save).forEach {
+                    it.isEnabled = !active
+                    it.alpha = if (active) .5f else 1f
+                }
+                if (locked != active) lockColors(active)
+            }
             addView(it)
             it.refresh()
         }
+    }
+
+    /** One source color: how it looks in the file, what it prints as, and its tool. */
+    private fun colorRow(project: Project, export: CreatorExport, row: ColorRow, change: (ToolChoice) -> Unit): View {
+        val choice = export.choice!!
+        val tool = choice.tools.getValue(row.id)
+        val printed = project.rows[choice.printed(row.id)-1]
+        val line = LinearLayout(this).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(10),dp(8),dp(10),dp(8))
+            background = shape(Color.parseColor("#1C3138"),12)
+        }
+        fun chip(hex: String) = line.addView(View(this).apply {
+            background = shape(Color.parseColor(hex.take(7)),7).apply { setStroke(dp(1),0x50FFFFFF) }
+        },dp(30),dp(30))
+        chip(row.hex)
+        if (printed.id != row.id) {
+            line.label("  →  ",16,Color.WHITE,true)
+            chip(printed.hex)
+        }
+        line.label(if (printed.id != row.id) "   #${row.id} prints as #${printed.id}" else "   #${row.id}   ${row.hex.take(7)}",15,Color.WHITE)
+        line.addView(View(this),LinearLayout.LayoutParams(0,1,1f))
+        line.label(getString(R.string.choose_tool,tool),15,mint,true)
+        line.contentDescription = "Color ${row.id}, " + (if (printed.id != row.id) "prints as color ${printed.id}, " else "") + "tool $tool. Change"
+        line.minimumHeight = dp(48)
+        line.setOnClickListener {
+            val options = mutableListOf<Pair<String, () -> ToolChoice>>()
+            if (printed.id != row.id) options.add("Load this color on Tool $tool instead of #${printed.id}" to { choice.lead(row.id) })
+            for (t in 1..4) if (t != tool) {
+                val lead = choice.leads[t]
+                if (lead == null) options.add("Tool $t  ·  empty, print it separately" to {
+                    if (printed.id == row.id) choice.swap(row.id,t) else choice.share(row.id,t) })
+                else {
+                    if (row.material == project.rows[lead-1].material)
+                        options.add("Tool $t  ·  print in color #$lead" to { choice.share(row.id,t) })
+                    if (printed.id == row.id) options.add("Tool $t  ·  swap places with #$lead" to { choice.swap(row.id,t) })
+                }
+            }
+            // The first letter-sized block shows the color each choice prints in.
+            val names = options.map { (name, next) ->
+                val hex = next().let { n -> project.rows[n.printed(row.id)-1].hex.take(7) }
+                android.text.SpannableStringBuilder().append("⬤",android.text.style.ForegroundColorSpan(Color.parseColor(hex)),0)
+                    .append("   ").append(name)
+            }
+            android.app.AlertDialog.Builder(this).setTitle("Color #${row.id}   ${row.hex.take(7)}")
+                .setItems(names.toTypedArray()) { _, i -> change(options[i].second()) }.show()
+        }
+        return line
+    }
+
+    private var layers: LayerScreen? = null
+
+    /** Take over the screen until Back. Older versions use onKeyUp. */
+    private fun cover(panel: View, close: () -> Unit) {
+        unregisterBack?.invoke()
+        unregisterBack = null
+        if (android.os.Build.VERSION.SDK_INT >= 33) {
+            val callback = android.window.OnBackInvokedCallback { close() }
+            onBackInvokedDispatcher.registerOnBackInvokedCallback(
+                android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT, callback)
+            unregisterBack = { onBackInvokedDispatcher.unregisterOnBackInvokedCallback(callback) }
+        }
+        setContentView(panel)
+    }
+
+    internal fun showLayers() {
+        val done = SliceJobs.state as? SliceJobs.Done ?: return
+        val project = displayed ?: return
+        val input = SliceJobs.input ?: return
+        val file = done.paths ?: return
+        if (input.project !== project) return
+        val screen = LayerScreen(this, project, input, file, ::closeLayers)
+        layers = screen
+        cover(screen, ::closeLayers)
+    }
+
+    private fun closeLayers() {
+        unregisterBack?.invoke()
+        unregisterBack = null
+        layers = null
+        setContentView(inspector)
     }
 
     private fun closePlate() {
@@ -330,23 +404,17 @@ class MainActivity : Activity() {
 
     override fun onKeyUp(keyCode: Int, event: android.view.KeyEvent): Boolean {
         if (android.os.Build.VERSION.SDK_INT < 33 && keyCode == android.view.KeyEvent.KEYCODE_BACK &&
-            !event.isCanceled && viewport != null) {
-            closePlate()
+            !event.isCanceled && (viewport != null || layers != null)) {
+            if (layers != null) closeLayers() else closePlate()
             return true
         }
         return super.onKeyUp(keyCode,event)
     }
 
-    override fun onResume() { super.onResume(); viewport?.onResume() }
-    override fun onPause() { viewport?.onPause(); super.onPause() }
+    override fun onResume() { super.onResume(); viewport?.onResume(); layers?.view?.onResume() }
+    override fun onPause() { viewport?.onPause(); layers?.view?.onPause(); super.onPause() }
 
     private fun showPlate(p: Project, index: Int = 0) {
-        if (android.os.Build.VERSION.SDK_INT >= 33) {
-            val callback = android.window.OnBackInvokedCallback { closePlate() }
-            onBackInvokedDispatcher.registerOnBackInvokedCallback(
-                android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT, callback)
-            unregisterBack = { onBackInvokedDispatcher.unregisterOnBackInvokedCallback(callback) }
-        }
         val panel = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(Color.parseColor("#0E1B20"))
@@ -405,6 +473,7 @@ class MainActivity : Activity() {
         val reset = modes.control("Reset")
         val actions = row()
         val colors = actions.control("Filaments")
+        val look = actions.control("")
         val tower = actions.control("Tower")
         val prevLayer = actions.control("− 1")
         val nextLayer = actions.control("+ 1")
@@ -449,8 +518,15 @@ class MainActivity : Activity() {
             override fun onStartTrackingTouch(s: SeekBar?) {}
             override fun onStopTrackingTouch(s: SeekBar?) {}
         })
+        var original = false
         fun refresh() {
             val plate = view.plate
+            val choice = conversion?.covering(plate.number)?.choice
+            val combined = choice != null && choice.merged.isNotEmpty()
+            look.visibility = if (combined) View.VISIBLE else View.GONE
+            look.active(original)
+            look.setText(if (original) R.string.look_original else R.string.look_printed)
+            view.paint(if (combined && !original) p.rows.map { choice!!.apply(it,p.rows) } else p.rows)
             title.text = getString(R.string.plate_title,plate.number)
             val ids = plate.spools(p)
             val mixes = plate.colors.count { p.rows[it-1].recipe != null }
@@ -505,6 +581,7 @@ class MainActivity : Activity() {
         section.setOnClickListener { mode(view.plate,false,true) }
         prevLayer.setOnClickListener { slider.incrementProgressBy(-1) }
         nextLayer.setOnClickListener { slider.incrementProgressBy(1) }
+        look.setOnClickListener { original = !original; refresh() }
         reset.setOnClickListener {
             if (planes==null) view.plate.reset()
             mode(view.plate,view.moving,planes!=null,true)
@@ -515,7 +592,7 @@ class MainActivity : Activity() {
             mode(p.plates[(p.plates.indexOf(view.plate)+1)%p.plates.size],view.moving,planes!=null,true)
         }
         refresh()
-        setContentView(panel)
+        cover(panel) { closePlate() }
     }
 
     override fun onDestroy() {

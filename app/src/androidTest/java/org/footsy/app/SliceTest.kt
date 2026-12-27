@@ -51,7 +51,7 @@ class SliceTest : InstrumentationTestCase() {
                 val ids = 1..colors
                 entry("Metadata/project_settings.config", """{"filament_type":[${ids.joinToString { "\"PLA\"" }}],
                     "filament_colour":[${ids.joinToString { "\"#11223$it\"" }}],"layer_height":"$layer"}""")
-                entry("3D/3dmodel.model", "<model><resources>" + ids.joinToString("") { cube(it, 60 + 40 * it, size, size / it) } +
+                entry("3D/3dmodel.model", "<model><resources>" + ids.joinToString("") { cube(it, if (colors > 4) 76 + 24 * it else 60 + 40 * it, size, size / minOf(it, 4)) } +
                     "</resources><build>" + ids.joinToString("") { "<item objectid=\"$it\"/>" } + "</build></model>")
                 entry("Metadata/model_settings.config", "<config>" + ids.joinToString("") {
                     "<object id=\"$it\"><metadata key=\"extruder\" value=\"$it\"/></object>" } +
@@ -66,8 +66,11 @@ class SliceTest : InstrumentationTestCase() {
     private fun cancel() = instrumentation.runOnMainSync { SliceJobs.cancel() }
 
     private fun start(project: Project, export: CreatorExport, vararg tools: Int) = instrumentation.runOnMainSync {
-        SliceJobs.start(context, SliceJobs.Input(export, project, null, 1, tools.toList()))
+        begin(project, export, ToolChoice(export.slots.indices.associate { export.slots[it].id to tools[it] },
+            tools.indices.associate { tools[it] to export.slots[it].id }))
     }
+    private fun begin(project: Project, export: CreatorExport, choice: ToolChoice) =
+        SliceJobs.start(context, SliceJobs.Input(export, project, export.selected.plate, export.selected.plate ?: 1, choice))
 
     private fun await(seconds: Int = 90): SliceJobs.State {
         val end = SystemClock.uptimeMillis() + seconds * 1000
@@ -91,6 +94,11 @@ class SliceTest : InstrumentationTestCase() {
             for (tools in listOf(intArrayOf(1, 2), intArrayOf(2, 1), intArrayOf(4, 2), intArrayOf(3, 4))) {
                 val r = slice(project, export, *tools)
                 assertEquals(50, r.layers)
+                val paths = LayerPaths.open((SliceJobs.state as SliceJobs.Done).paths!!)
+                assertEquals(r.layers, paths.layers)
+                val top = (SliceJobs.state as SliceJobs.Done).gcode.readLines().last { it.startsWith(";Z:") }.drop(3).toFloat()
+                assertEquals(top, paths.height(49), .01f)
+                assertEquals(tools.toSet(), (0 until 50).flatMap { paths.rows(it) }.toSet())
                 assertEquals("tools ${tools.toList()}", tools.map { it - 1 }.toSet(), r.tools)
                 // The first color is a wider block, so a swapped assignment is visible in the weights.
                 val model = r.uses.associate { it.row to it.grams - it.tower }
@@ -105,6 +113,37 @@ class SliceTest : InstrumentationTestCase() {
         if (!SliceEngine.available(context)) return
         withProject(1) { project, export ->
             for (tool in 1..4) assertEquals(listOf(tool), slice(project, export, tool).uses.map { it.row })
+        }
+    }
+
+    fun testSharedToolPrintsBothColors() {
+        if (!SliceEngine.available(context)) return
+        withProject(6, 12) { project, export ->
+            assertEquals(6, export.slots.size)
+            val choice = export.choice!!
+            assertEquals(4, choice.leads.size)
+            assertEquals(2, choice.merged.size)
+            instrumentation.runOnMainSync { begin(project, export, choice) }
+            val state = await()
+            assertTrue(state.toString(), state is SliceJobs.Done)
+            val r = (state as SliceJobs.Done).report
+            assertEquals(setOf(0, 1, 2, 3), r.tools)
+            assertTrue(!r.outside && !r.collision)
+            // Combined colors are one filament: never select the tool in use, and no tool twice in a layer.
+            var current = ""
+            var visited = mutableSetOf<String>()
+            for (line in state.gcode.readLines()) {
+                if (line.startsWith(";LAYER_CHANGE")) visited = mutableSetOf(current)
+                if (Regex("T[0-9]+.*").matches(line)) {
+                    current = line.substring(0, 2)
+                    assertTrue("needless $current", visited.add(current))
+                }
+            }
+            // Every block is still there, including the ones that share a tool.
+            val paths = LayerPaths.open(state.paths!!)
+            val shell = paths.shell()
+            assertTrue("${shell.left} ${shell.right}", shell.left < 101 && shell.right >= 5 * 24 + 100)
+            assertEquals(shell.data.capacity() / LayerPaths.RECORD, shell.ends.last())
         }
     }
 
@@ -149,21 +188,31 @@ class SliceTest : InstrumentationTestCase() {
         val staged = java.io.File(context.cacheDir, "slice-fixture.3mf")
         if (!SliceEngine.available(context) || !staged.exists()) return
         withUri({ out -> staged.inputStream().use { it.copyTo(out) } }) { project, export ->
-            val n = export.slots.size
-            val began = SystemClock.uptimeMillis()
-            start(project, export, *IntArray(n) { n - it })
-            val state = await(400)
-            assertTrue(state.toString(), state is SliceJobs.Done)
-            val turned = (state as SliceJobs.Done).report
-            // Left for the offline path comparison. The harness removes it.
-            state.gcode.copyTo(java.io.File(context.cacheDir, "slice-fixture.gcode"), true)
-            val line = { r: SliceReport -> "layers=${r.layers} tools=${r.tools} commands=${r.toolCommands} first=${r.firstRow} " +
-                "time=${r.time} grams=${r.uses.map { it.row to "%.2f".format(it.grams) }} outside=${r.outside} " +
-                "collision=${r.collision} warnings=${r.warnings.size}" }
-            instrumentation.sendStatus(2, android.os.Bundle().apply {
-                putString("stream", "\nTurned ${line(turned)} ms=${SystemClock.uptimeMillis() - began}\n")
-            })
-            assertEquals((0 until n).toSet(), turned.tools)
+            for (option in export.options.filter { it.choice != null }) {
+                export.selected = option
+                val name = option.plate?.toString() ?: ""
+                val n = export.choice!!.leads.size
+                val began = SystemClock.uptimeMillis()
+                if (export.slots.size > 4) instrumentation.runOnMainSync { begin(project, export, export.choice!!) }
+                else start(project, export, *IntArray(n) { n - it })
+                val state = await(400)
+                assertTrue(state.toString(), state is SliceJobs.Done)
+                val turned = (state as SliceJobs.Done).report
+                // Left for the offline path comparison. The harness removes it.
+                state.gcode.copyTo(java.io.File(context.cacheDir, "slice-fixture$name.gcode"), true)
+                state.paths!!.copyTo(java.io.File(context.cacheDir, "slice-fixture$name.paths"), true)
+                val loading = SystemClock.uptimeMillis()
+                val paths = LayerPaths.open(state.paths)
+                val shell = paths.shell()
+                val loaded = "paths=${paths.paths} shell=${shell.ends.last()} skipped=${shell.skipped} loadMs=${SystemClock.uptimeMillis() - loading} choice=${export.choice}"
+                val line = { r: SliceReport -> "layers=${r.layers} tools=${r.tools} commands=${r.toolCommands} first=${r.firstRow} " +
+                    "time=${r.time} grams=${r.uses.map { it.row to "%.2f".format(it.grams) }} outside=${r.outside} " +
+                    "collision=${r.collision} warnings=${r.warnings.size}" }
+                instrumentation.sendStatus(2, android.os.Bundle().apply {
+                    putString("stream", "\n$loaded\nTurned ${line(turned)} ms=${SystemClock.uptimeMillis() - began}\n")
+                })
+                assertEquals((0 until n).toSet(), turned.tools)
+            }
         }
     }
 }

@@ -28,4 +28,23 @@
     <string name="save_plate">Save plate %1$d copy</string>
     <string name="slice_plate">Slice plate</string>
     <string name="cancel_slice">Cancel slicing</string>
+    <string name="view_layers">View layers</string>
+    <string name="loading_layers">Loading sliced layers…</string>
+    <string name="layers_title">Plate %1$d    ·    Sliced layers</string>
+    <string name="layer_height">Layer %1$d of %2$d  ·  %3$.2f mm</string>
+    <string name="layer_slider">Layer</string>
+    <string name="layer_less">− 1</string>
+    <string name="layer_more">+ 1</string>
+    <string name="layer_below">Previous layer</string>
+    <string name="layer_above">Next layer</string>
+    <string name="layers_model">3D</string>
+    <string name="layers_single">One layer</string>
+    <string name="layers_colors">Tool colors</string>
+    <string name="layers_types">Line types</string>
+    <string name="layers_done">Done</string>
+    <string name="layers_note">Orca’s real print paths. Travel moves are not shown.</string>
+    <string name="layers_skipped">Orca’s real print paths. This model is large, so 3D leaves out some layers. One layer shows everything.</string>
+    <string name="layers_failed">Couldn’t open the layer preview. The slice itself is unchanged. Slice again to rebuild it.</string>
+    <string name="look_printed">As printed</string>
+    <string name="look_original">Original</string>
 </resources>

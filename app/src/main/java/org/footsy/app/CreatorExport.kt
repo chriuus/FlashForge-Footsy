@@ -16,14 +16,21 @@ import java.util.zip.ZipFile
 internal class CreatorExport private constructor(
     private val uri: Uri, private val digest: ByteArray, val options: List<Option>
 ) {
-    class Option(val plate: Int?, val slots: List<ColorRow>, val message: String, val mixes: Int = 0) {
-        val tools = IntArray(slots.size) { it+1 }
-        val label = (plate?.let { "Plate $it" } ?: "All plates") +
-            if (slots.isEmpty()) " · unavailable" else " · ${slots.size}/4 tools"
+    /** [slots] are the source colors this selection needs. [choice] is null when it cannot be prepared. */
+    class Option(val plate: Int?, val slots: List<ColorRow>, val message: String, val mixes: Int = 0,
+                 var choice: ToolChoice? = null) {
+        val label = (plate?.let { "Plate $it" } ?: "All plates") + when {
+            slots.isEmpty() -> " · unavailable"
+            slots.size > 4 -> " · ${slots.size} colors on 4 tools"
+            else -> " · ${slots.size}/4 tools"
+        }
     }
     var selected = options.first()
     val slots get() = selected.slots
-    val tools get() = selected.tools
+    val choice get() = selected.choice
+    /** The selection that covers a plate in the 3D view, if it can be prepared. */
+    fun covering(plate: Int) = options.firstOrNull { it.plate == plate && it.choice != null }
+        ?: options.firstOrNull { it.plate == null && it.choice != null }
     val message get() = selected.message
     companion object {
         private const val ASSET = "creator-target.json"
@@ -38,22 +45,28 @@ internal class CreatorExport private constructor(
                     val export = if (!available(context) || p.plates.isEmpty()) null else {
                         val index = runCatching { ZipFile(file).use { CreatorArchive.index(it,p) } }.getOrNull()
                         fun option(number: Int?): Option = try {
-                            val plan = requireNotNull(index).plan(number)
-                            val note = when (plan.physical.map { it.material }.toSet().singleOrNull()) {
+                            val plan = try { requireNotNull(index).plan(number) } catch (e: ToolLimit) {
+                                if (e.colors.map { it.material }.toSet().size > 1 || e.colors.size > ToolChoice.MOST) throw e
+                                val plates = p.plates.filter { number == null || it.number == number }
+                                index!!.plan(number, ToolChoice.suggest(e.colors, ToolChoice.surface(p, plates)))
+                            }
+                            val note = when (plan.colors.map { it.material }.toSet().singleOrNull()) {
                                 "PLA" -> "Generic PLA"
                                 "PETG" -> "Flashforge HS PETG"
                                 else -> null
                             }
                             if (note == null) Option(number,emptyList(),"Use one material family per copy, PLA or PETG.")
-                            else Option(number,plan.physical,note,plan.mixes.size)
+                            else Option(number,plan.colors,note,plan.mixes.size,plan.choice)
                         } catch (e: ToolLimit) {
-                            Option(number,emptyList(),"Needs ${e.count} physical tools. Creator 5 has four.")
+                            Option(number,emptyList(),if (e.colors.size > ToolChoice.MOST)
+                                "Uses ${e.colors.size} colors, too many to combine for the Creator 5’s four tools."
+                                else "Uses ${e.colors.size} colors in different materials. Only colors of one material can be combined.")
                         } catch (_: Exception) {
                             Option(number,emptyList(),"Check the plate bounds and filament assignments.")
                         }
                         val all = option(null)
                         val options = buildList {
-                            if (p.plates.size == 1 || all.slots.isNotEmpty()) add(all)
+                            if (p.plates.size == 1 || all.slots.size in 1..4) add(all)
                             if (p.plates.size > 1) p.plates.forEach { add(option(it.number)) }
                         }
                         // A source-wide tower flag can otherwise add a phantom tower
@@ -73,22 +86,22 @@ internal class CreatorExport private constructor(
     data class Saved(val location: Uri, val summary: String)
 
     /** Build a sanitized copy in private storage. Saving and slicing share this one path. */
-    internal fun convert(context: Context, project: Project, routes: Map<Int,Int>, plate: Int?,
+    internal fun convert(context: Context, project: Project, choice: ToolChoice, plate: Int?,
                          directory: File): CreatorArchive.Result {
         val sha = MessageDigest.getInstance("SHA-256")
         return requireNotNull(context.contentResolver.openInputStream(uri)).use { stream ->
             ProjectReader.withSnapshot(DigestInputStream(stream, sha), directory) { input ->
                 require(sha.digest().contentEquals(digest)) { "The original file changed. Open it again." }
                 val target = context.assets.open(ASSET).bufferedReader().use { JsonParser.parseReader(it).asJsonObject }
-                CreatorArchive.rebuild(input,project,target,directory,routes,plate)
+                CreatorArchive.rebuild(input,project,target,directory,choice,plate)
             }
         }
     }
 
-    fun save(context: Context, project: Project, routes: Map<Int,Int>, plate: Int? = selected.plate): Saved {
+    fun save(context: Context, project: Project, choice: ToolChoice, plate: Int? = selected.plate): Saved {
         if (Build.VERSION.SDK_INT < 29) error("Saving requires Android 10 or later")
         val resolver = context.contentResolver
-        val result = convert(context, project, routes, plate, context.cacheDir)
+        val result = convert(context, project, choice, plate, context.cacheDir)
         try {
             val name = "Creator5-" + (plate?.let { "Plate-$it-" } ?: "") + System.currentTimeMillis() + ".3mf"
             val values = ContentValues().apply {

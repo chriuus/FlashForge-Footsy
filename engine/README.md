@@ -42,7 +42,7 @@ Keep the build volume for incremental compiles. For an unchanged source tree, re
 
 ## Use the engine in the app
 
-Add `-PlocalSlicer=true` together with `-PlocalCreator=true`, without `orcaProbe`, to package the library in the normal local APK. The same probe.cpp exports the in-app entry points with polled progress and cancellation. `SliceTest` covers tool assignments, cancel, a killed slicer process and an optional model staged as `cache/slice-fixture.3mf`. Do not distribute this APK.
+Add `-PlocalSlicer=true` together with `-PlocalCreator=true`, without `orcaProbe`, to package the library in the normal local APK. The same probe.cpp exports the in-app entry points with polled progress and cancellation. It also writes `plate.paths`, a compact copy of Orca’s extrusion moves for the layer preview. The format is described at `write_paths()`. `SliceTest` covers tool assignments, cancel, a killed slicer process and an optional model staged as `cache/slice-fixture.3mf`. Do not distribute this APK.
 
 ## Test locally
 

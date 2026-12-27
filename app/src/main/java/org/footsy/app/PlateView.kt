@@ -89,6 +89,9 @@ internal data class Frame(val parts: List<Piece>,val yaw: Float,val tilt: Float,
 
 internal class BedRenderer(val project: Project) : GLSurfaceView.Renderer {
     @Volatile var frame = Frame(emptyList(),0f,0f,1f,512f)
+    /** Colors as they will print. Set from the UI thread. */
+    @Volatile var rows = project.rows
+    private var painted: List<ColorRow>? = null
     private var program = 0
     private var simple = 0
     private var bufferedParts: List<Piece>? = null
@@ -130,9 +133,19 @@ internal class BedRenderer(val project: Project) : GLSurfaceView.Renderer {
         sections.clear()
         lastPlane = null
         simple = buffer()
+        val texture = IntArray(1)
+        glGenTextures(1,texture,0)
+        glBindTexture(GL_TEXTURE_2D,texture[0])
+        glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_NEAREST)
+        glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_NEAREST)
+        painted = null
+        glEnableVertexAttribArray(0)
+    }
+    private fun palette(rows: List<ColorRow>) {
+        painted = rows
         val colors = ByteBuffer.allocateDirect(512*256*4)
-        val rgb = project.rows.map { Color.parseColor(it.hex.take(7)) }
-        project.rows.forEach { row ->
+        val rgb = rows.map { Color.parseColor(it.hex.take(7)) }
+        rows.forEach { row ->
             val ramp = row.recipe?.gradient
             val weights = ramp?.weights()
             val a = if (ramp == null) rgb[row.id-1] else rgb[row.recipe.ids[0]-1]
@@ -148,13 +161,7 @@ internal class BedRenderer(val project: Project) : GLSurfaceView.Renderer {
             }
         }
         colors.position(0)
-        val texture = IntArray(1)
-        glGenTextures(1,texture,0)
-        glBindTexture(GL_TEXTURE_2D,texture[0])
-        glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_NEAREST)
-        glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_NEAREST)
         glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA,512,256,0,GL_RGBA,GL_UNSIGNED_BYTE,colors)
-        glEnableVertexAttribArray(0)
     }
     override fun onSurfaceChanged(gl: GL10?, width: Int, height: Int) {
         w = width.coerceAtLeast(1); h = height.coerceAtLeast(1)
@@ -224,6 +231,7 @@ internal class BedRenderer(val project: Project) : GLSurfaceView.Renderer {
     }
     override fun onDrawFrame(gl: GL10?) {
         val f = frame
+        rows.let { if (it !== painted) palette(it) }
         if (f.parts !== bufferedParts) {
             // Release the previous plate's GPU buffers when switching plates.
             val current = f.parts.mapNotNull { it.mesh }.toHashSet()
@@ -295,6 +303,11 @@ class PlateView(context: Context, project: Project, private val change: (String)
     private val renderer = BedRenderer(project)
     fun whenReady(action: () -> Unit) {
         renderer.firstDraw = { post { action() } }
+    }
+    fun paint(rows: List<ColorRow>) {
+        if (renderer.rows == rows) return
+        renderer.rows = rows
+        requestRender()
     }
     private var yaw = -.35f
     private var tilt = .65f

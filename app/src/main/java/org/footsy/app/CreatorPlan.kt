@@ -8,35 +8,49 @@ import kotlin.math.*
 // project rows are one-based. Orca writes T<row-1> and ignores filament_map when it
 // selects a tool, so each physical color is placed on the row of its chosen tool.
 // Paint, recipes and references follow the same row map. Skipped tools get unused rows.
-internal class ToolLimit(val count: Int) : IllegalArgumentException("Requires $count physical tools")
+// Colors that share a tool are written as that tool's lead color. This needs an explicit choice.
+internal class ToolLimit(val colors: List<ColorRow>) : IllegalArgumentException("Requires ${colors.size} physical tools")
 
-internal class CreatorPlan(val project: Project, used: Set<Int>, routes: Map<Int,Int> = emptyMap(),
+internal class CreatorPlan(val project: Project, used: Set<Int>, choice: ToolChoice? = null,
                            val selection: PlateSelection? = null) {
+    /** Every source color the selection needs. */
+    val colors: List<ColorRow>
+    /** The colors that are really loaded, one per used tool. */
     val physical: List<ColorRow>
     val mixes: List<ColorRow>
     val rows: List<ColorRow>
     val tools: List<Int>
+    val choice: ToolChoice
     private val remap = IntArray(project.rows.size + 1)
 
     init {
         val needed = mutableSetOf<Int>()
         // Whole projects retain unused recipes. Separate plates need only their own dependencies.
-        mixes = project.mixes.filter { selection == null || it.id in used }
-        for (id in used + mixes.map { it.id }) {
+        val recipes = project.mixes.filter { selection == null || it.id in used }
+        for (id in used + recipes.map { it.id }) {
             require(id in 1..project.rows.size)
             needed.addAll(project.rows[id-1].recipe?.ids ?: listOf(id))
         }
-        physical = project.physical.filter { it.id in needed }
-        if (physical.size > 4) throw ToolLimit(physical.size)
-        require(physical.isNotEmpty())
-        val heads = if (routes.isEmpty()) physical.mapIndexed { i, row -> row.id to i+1 }.toMap() else routes
-        require(heads.keys == physical.map { it.id }.toSet() &&
-            heads.values.toSet().size == physical.size && heads.values.all { it in 1..4 })
-        val byTool = physical.associateBy { heads.getValue(it.id) }
+        colors = project.physical.filter { it.id in needed }
+        require(colors.isNotEmpty())
+        if (choice == null && colors.size > 4) throw ToolLimit(colors)
+        val tool = choice ?: ToolChoice.direct(colors.map { it.id })
+        this.choice = tool
+        require(tool.tools.keys == needed)
+        require(tool.merged.all { project.rows[it-1].material == project.rows[tool.printed(it)-1].material }) {
+            "Only colors of the same material can share a tool"
+        }
+        physical = colors.filter { tool.printed(it.id) == it.id }
+        val byTool = tool.leads.mapValues { project.rows[it.value-1] }
+        val changed = recipes.map { tool.apply(it, project.rows) }
+        mixes = changed.filter { it.recipe != null }
         rows = (1..byTool.keys.max()).map { byTool[it] ?: ColorRow(0,"#808080",physical.first().material,null) } + mixes
         require(rows.size <= 32) { "Orca paint supports at most 32 rows. Try lower tool numbers." }
         rows.forEachIndexed { i, row -> if (row.id != 0) remap[row.id] = i+1 }
-        tools = rows.mapIndexed { i, row -> row.recipe?.let { heads.getValue(it.ids.first()) } ?: (i+1) }
+        for (row in colors) remap[row.id] = tool.tools.getValue(row.id)
+        for ((old, new) in recipes.zip(changed)) if (new.recipe == null)
+            remap[old.id] = tool.tools.getValue(old.recipe!!.ids.first())
+        tools = rows.mapIndexed { i, row -> row.recipe?.let { tool.tools.getValue(it.ids.first()) } ?: (i+1) }
     }
 
     fun id(old: Int): Int {
@@ -90,7 +104,7 @@ internal class CreatorPlan(val project: Project, used: Set<Int>, routes: Map<Int
             config["gcode_flavor"].asString == "klipper" &&
             config["nozzle_diameter"].asJsonArray.map { it.asString } == List(4) { "0.4" })
         val original = config.deepCopy()
-        val families = physical.map { it.material }.toSet()
+        val families = colors.map { it.material }.toSet()
         require(families.size == 1) { "Mixed material families need separate compatibility review" }
         val material = requireNotNull(target.getAsJsonObject("materials").get(families.single())) {
             "No reviewed local filament profile"
@@ -167,26 +181,39 @@ internal class CreatorPlan(val project: Project, used: Set<Int>, routes: Map<Int
         val y = project.layout.towerY.getOrNull(index)?.toDouble() ?: 148.0
         if (physical.size == 1) return 148.0 to 148.0
         val width = num("prime_tower_width")
-        val depth = maxOf(48.0, width, ceil(num("prime_volume")*(physical.size+1) /
-            (num("layer_height").coerceAtLeast(.05)*width))+8)
-        val boxes = plate.objects.map { it.initial }
-        val height = boxes.maxOf { it.height } - plate.objects.flatMap { it.parts }.minOf { it.floor }
-        val cone = if (c["wipe_tower_wall_type"].asString == "cone")
-            height*tan(Math.toRadians(num("wipe_tower_cone_angle"))) else 0.0
-        val min = num("prime_tower_brim_width") + cone + 2
-        val maxX = 256-width-min
-        val maxY = 256-depth-min
-        val gap = num("brim_width")+4
-        fun clear(px: Double, py: Double) = px in min..maxX && py in min..maxY &&
-            (px+width+min+gap <= boxes.minOf { it.l } || px-min-gap >= boxes.maxOf { it.r } ||
-             py+depth+min+gap <= boxes.minOf { it.b } || py-min-gap >= boxes.maxOf { it.t })
+        val height = plate.objects.maxOf { it.initial.height } - plate.objects.flatMap { it.parts }.minOf { it.floor }.toDouble()
+        val layer = minOf(num("layer_height"), c["initial_layer_print_height"]?.asDouble ?: 1.0).coerceAtLeast(.05)
+        // Same size rule as Orca's estimate_wipe_tower_footprint() for this profile. Its mixed
+        // sublayers are not modelled there, so those projects keep a deeper reserve.
+        val purge = num("prime_volume")*(physical.size-1)/(layer*width)*1.2
+        val depth = if (mixes.isNotEmpty()) maxOf(48.0, width, ceil(num("prime_volume")*(physical.size+1)/(layer*width))+8)
+            else maxOf(purge, stableDepth(height))*1.1
+        // The stability cone is centered on the tower and adds area only beyond its body.
+        val radius = if (c["wipe_tower_wall_type"].asString == "cone")
+            height*tan(Math.toRadians(num("wipe_tower_cone_angle")/2)) else 0.0
+        val brim = num("prime_tower_brim_width")+2
+        val sideX = brim+(radius-width/2).coerceAtLeast(0.0)
+        val sideY = brim+(radius-depth/2).coerceAtLeast(0.0)
+        val gap = 3+if (c["brim_type"]?.asString == "no_brim") 0.0 else num("brim_width")
+        val maxX = 256-width-sideX
+        val maxY = 256-depth-sideY
+        val models = Footprint(plate.objects)
+        fun clear(px: Double, py: Double) = px in sideX..maxX && py in sideY..maxY &&
+            models.clear(px-sideX-gap, py-sideY-gap, px+width+sideX+gap, py+depth+sideY+gap)
         if (clear(x,y)) return x to y
-        require(min <= maxX && min <= maxY)
+        val best = generateSequence(sideX) { it+2 }.takeWhile { it <= maxX }.flatMap { px ->
+            generateSequence(sideY) { it+2 }.takeWhile { it <= maxY }.map { py -> px to py }
+        }.filter { clear(it.first,it.second) }.minByOrNull { hypot(it.first-x,it.second-y) }
+        requireNotNull(best) { "No free space for the prime tower on plate ${plate.number}. Move or remove a model in Orca first." }
         notes.add("Moved tower on plate ${plate.number}")
-        return listOf(min to min, maxX to min, min to maxY, maxX to maxY,
-            min to y.coerceIn(min,maxY), maxX to y.coerceIn(min,maxY),
-            x.coerceIn(min,maxX) to min, x.coerceIn(min,maxX) to maxY)
-            .filter { clear(it.first,it.second) }.minByOrNull { hypot(it.first-x,it.second-y) }
-            ?: error("No clear tower placement")
+        return best
+    }
+
+    /** Orca's minimum tower depth for a height, from WipeTower::min_depth_per_height. */
+    private fun stableDepth(height: Double): Double {
+        val steps = listOf(5.0 to 5.0, 100.0 to 20.0, 250.0 to 40.0, 350.0 to 60.0)
+        if (height <= steps.first().first) return steps.first().second
+        val (low, high) = steps.zipWithNext().firstOrNull { height <= it.second.first } ?: return steps.last().second
+        return low.second+(height-low.first)/(high.first-low.first)*(high.second-low.second)
     }
 }

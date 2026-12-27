@@ -3,6 +3,7 @@
 // Based on the slicing sequence in OrcaStudio Android's OrcaEngine.cpp (AGPL-3.0).
 #include <jni.h>
 #include <atomic>
+#include <cstdio>
 #include <fstream>
 #include <mutex>
 #include <stdexcept>
@@ -136,6 +137,57 @@ static nlohmann::json scan(const std::string &path)
     return {{"layers", layers}, {"tool_commands", changes}, {"tools", tools}, {"heat_commands", heats}};
 }
 
+// Orca's own extrusion moves for the layer preview, streamed so the peak memory does not grow.
+// Little endian. Header: "FTSYPTH1", layer count, path count. Per layer: first path, path count,
+// top Z (float mm), tool bits. Per path (16 bytes): x0 y0 x1 y1 z in 1/256 mm, reserved,
+// width and height in 1/100 mm, zero-based row, role.
+static size_t write_paths(const std::string &path, const GCodeProcessorResult &result)
+{
+    struct Layer { uint32_t first = 0, count = 0; float z = 0; uint32_t tools = 0; };
+    struct Path { uint16_t x0, y0, x1, y1, z, reserved; uint8_t width, height, row, role; };
+    static_assert(sizeof(Layer) == 16 && sizeof(Path) == 16, "packed preview records");
+    auto unit = [](float v) { return uint16_t(std::clamp(std::lround(v * 256.f), 0L, 65535L)); };
+    auto cent = [](float v) { return uint8_t(std::clamp(std::lround(v * 100.f), 1L, 255L)); };
+    auto visit = [&](auto &&use) {
+        Vec3f last = Vec3f::Zero();
+        for (const auto &move : result.moves) {
+            // Seams are markers beside the path. Internal moves split a straight line where the speed changes.
+            // Arc fitting is always off here, so skipping them loses no shape.
+            if (move.type == EMoveType::Seam || move.internal_only) continue;
+            if (move.type == EMoveType::Extrude) {
+                const Path p{unit(last.x()), unit(last.y()), unit(move.position.x()), unit(move.position.y()),
+                             unit(move.position.z()), 0, cent(move.width), cent(move.height),
+                             move.extruder_id, uint8_t(move.extrusion_role)};
+                if (p.x0 != p.x1 || p.y0 != p.y1) use(size_t(move.layer_id), p, move.position.z());
+            }
+            last = move.position;
+        }
+    };
+    std::vector<Layer> layers;
+    size_t total = 0;
+    bool ordered = true;
+    visit([&](size_t layer, const Path &p, float z) {
+        if (layer + 1 < layers.size() || layer > 100000 || p.row > 31) { ordered = false; return; }
+        while (layers.size() <= layer) { layers.emplace_back(); layers.back().first = uint32_t(total); }
+        auto &l = layers.back();
+        ++l.count;
+        l.z = std::max(l.z, z);
+        l.tools |= 1u << p.row;
+        ++total;
+    });
+    if (!ordered || !total || total > 30000000) return 0;
+    std::ofstream out(path, std::ios::binary | std::ios::trunc);
+    const uint32_t counts[2] = {uint32_t(layers.size()), uint32_t(total)};
+    out.write("FTSYPTH1", 8);
+    out.write(reinterpret_cast<const char *>(counts), sizeof(counts));
+    out.write(reinterpret_cast<const char *>(layers.data()), layers.size() * sizeof(Layer));
+    visit([&](size_t, const Path &p, float) { out.write(reinterpret_cast<const char *>(&p), sizeof(p)); });
+    out.close();
+    if (out) return total;
+    std::remove(path.c_str()); // The slice stays usable without a preview.
+    return 0;
+}
+
 static std::string describe(const std::string &path, const DynamicPrintConfig &config, int rows,
                             const GCodeProcessorResult &result, const std::vector<StringObjectException> &warnings)
 {
@@ -267,7 +319,9 @@ static std::string slice_job(const std::string &dir, bool reference, int plate, 
     // The regression harness is strict. The app shows warnings to the user.
     if (!job && !warnings.empty())
         throw std::runtime_error(warnings.front().string);
-    return job ? describe(output, config, rows, result, warnings) : std::string();
+    if (!job) return {};
+    write_paths(dir + "/plate.paths", result);
+    return describe(output, config, rows, result, warnings);
 }
 
 extern "C" JNIEXPORT void JNICALL

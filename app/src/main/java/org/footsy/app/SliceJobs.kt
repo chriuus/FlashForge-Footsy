@@ -13,11 +13,13 @@ import kotlin.concurrent.thread
  * A result belongs to one exact input. Any other plate or tool choice makes it stale.
  */
 internal object SliceJobs {
-    data class Input(val export: CreatorExport, val project: Project, val plate: Int?, val number: Int, val tools: List<Int>)
+    data class Input(val export: CreatorExport, val project: Project, val plate: Int?, val number: Int,
+                     val choice: ToolChoice)
 
     sealed interface State
     data class Working(val percent: Int, val text: String) : State
-    data class Done(val report: SliceReport, val gcode: File) : State
+    /** [paths] is missing when the engine could not write a layer preview. */
+    data class Done(val report: SliceReport, val gcode: File, val paths: File?) : State
     data class Failed(val message: String) : State
     object Canceled : State
 
@@ -51,9 +53,7 @@ internal object SliceJobs {
             val prepared = runCatching {
                 check(current.directory.mkdirs())
                 check(current.directory.usableSpace > HEADROOM) { "Free at least 1 GB of storage before slicing." }
-                val routes = input.export.options.single { it.plate == input.plate }.slots
-                    .mapIndexed { i, row -> row.id to input.tools[i] }.toMap()
-                val result = input.export.convert(app, input.project, routes, input.plate, current.directory)
+                val result = input.export.convert(app, input.project, input.choice, input.plate, current.directory)
                 check(result.file.renameTo(File(current.directory, "project.3mf")))
                 result
             }
@@ -102,7 +102,7 @@ internal object SliceJobs {
             SliceService.DONE -> finish(current, runCatching {
                 val gcode = File(current.directory, "plate.gcode")
                 check(gcode.length() in 1024L..MAX_OUTPUT) { "The sliced file is missing or too large." }
-                Done(SliceReport.parse(text), gcode)
+                Done(SliceReport.parse(text), gcode, File(current.directory, "plate.paths").takeIf { it.isFile })
             }.getOrElse { Failed(it.message ?: "The slice result could not be read.") })
         }
     }

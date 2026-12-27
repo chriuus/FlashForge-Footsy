@@ -5,6 +5,7 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class CreatorPlanTest {
+    private fun routes(vararg pairs: Pair<Int,Int>) = ToolChoice(pairs.toMap(),pairs.associate { it.second to it.first })
     private fun solids(n: Int) = (1..n).map { ColorRow(it, "#112233", "PLA", null) }
     private fun ramp() = Project(solids(5) + ColorRow(6,"#112233","PLA",
         Recipe(listOf(2,4), listOf(.4,.6), Gradient(listOf(.9,.1),"0,0.9|1,0.1",true))), true)
@@ -37,7 +38,7 @@ class CreatorPlanTest {
     }
 
     @Test fun skippedToolsGetUnusedRows() {
-        val plan = CreatorPlan(Project(solids(2),false),setOf(1,2),mapOf(1 to 4,2 to 2))
+        val plan = CreatorPlan(Project(solids(2),false),setOf(1,2),routes(1 to 4,2 to 2))
         assertEquals(listOf(0,2,0,1),plan.rows.map { it.id })
         assertEquals(listOf(1,2,3,4),plan.tools)
         assertEquals(4,plan.id(1))
@@ -49,7 +50,7 @@ class CreatorPlanTest {
     }
 
     @Test fun routeSwapMovesRowsWithPaintAndRecipe() {
-        val plan = CreatorPlan(ramp(),setOf(6,3,5), mapOf(2 to 4,3 to 2,4 to 3,5 to 1))
+        val plan = CreatorPlan(ramp(),setOf(6,3,5),routes(2 to 4,3 to 2,4 to 3,5 to 1))
         val raw = JsonParser.parseString("""{"support_filament":"4","machine_start_gcode":"SOURCE",
             "change_filament_gcode":"SOURCE","machine_max_speed_x":["999"],"nozzle_temperature":["900"],
             "post_process":["SOURCE"],"wall_loops":"3","sparse_infill_pattern":"zig-zag"}""").asJsonObject
@@ -77,8 +78,8 @@ class CreatorPlanTest {
     }
 
     @Test fun rejectsBadRoutesAndMissingRows() {
-        for (routes in listOf(mapOf(2 to 1),mapOf(2 to 1,4 to 1),mapOf(2 to 5,4 to 4))) {
-            assertThrows(IllegalArgumentException::class.java) { CreatorPlan(ramp(),setOf(6),routes) }
+        for (bad in listOf(arrayOf(2 to 1),arrayOf(2 to 5,4 to 4),arrayOf(2 to 1,4 to 2,5 to 3))) {
+            assertThrows(IllegalArgumentException::class.java) { CreatorPlan(ramp(),setOf(6),routes(*bad)) }
         }
         val plan = CreatorPlan(ramp(),setOf(6))
         for (bad in listOf("C","1","FC","04","4","FFFC")) {
@@ -104,5 +105,29 @@ class CreatorPlanTest {
         for (raw in listOf("0.16\nG28","{command}","-1","9999","NaN")) {
             assertNull(ProcessRules.value("layer_height",raw,plan))
         }
+    }
+
+    @Test fun sharedToolsMergePaintRecipesAndReferences() {
+        val p = Project(listOf("#FF0000","#EE0000","#00FF00","#0000FF","#FFFFFF","#0000EE").mapIndexed { i, hex ->
+            ColorRow(i+1,hex,"PLA",null) } +
+            ColorRow(7,"#880000","PLA",Recipe(listOf(1,2),listOf(.5,.5),null)) +
+            ColorRow(8,"#888888","PLA",Recipe(listOf(1,2,3),listOf(.2,.3,.5),null)) +
+            ColorRow(9,"#777777","PLA",Recipe(listOf(4,6),listOf(.5,.5),Gradient(listOf(.9,.1),"",false))),true)
+        val limit = assertThrows(ToolLimit::class.java) { CreatorPlan(p,(1..9).toSet()) }
+        assertEquals((1..6).toList(),limit.colors.map { it.id })
+        val choice = ToolChoice(mapOf(1 to 1,2 to 1,3 to 2,4 to 3,5 to 4,6 to 3),mapOf(1 to 1,2 to 3,3 to 4,4 to 5))
+        val plan = CreatorPlan(p,(1..9).toSet(),choice)
+        assertEquals(listOf(1,3,4,5,8),plan.rows.map { it.id })
+        assertEquals(listOf(1,1,2,3,4,3,1,5,3),(1..9).map(plan::id))
+        assertEquals(plan.paint("4"),plan.paint("8"))
+        assertEquals(plan.paint("4"),plan.paint("4C"))
+        val result = plan.configure(target,JsonParser.parseString("""{"support_filament":"6"}""").asJsonObject,mutableSetOf())
+        assertEquals("3",result["support_filament"].asString)
+        assertEquals("1,2",result["filament_mixed_components"].asJsonArray[4].asString)
+        assertEquals("0.5,0.5",result["filament_mixed_sublayer_ratios"].asJsonArray[4].asString)
+        assertEquals(listOf("#FF0000","#00FF00","#0000FF","#FFFFFF"),
+            result["filament_colour"].asJsonArray.take(4).map { it.asString })
+        val petg = p.copy(rows = p.rows.map { if (it.id == 2) it.copy(material="PETG") else it })
+        assertThrows(IllegalArgumentException::class.java) { CreatorPlan(petg,(1..9).toSet(),choice) }
     }
 }

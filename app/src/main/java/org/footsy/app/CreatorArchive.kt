@@ -27,11 +27,11 @@ internal object CreatorArchive {
     data class Result(val file: File, val physical: Int, val mixes: Int, val notes: Set<String>,
                       val rows: Int)
 
-    fun convert(input: File, target: JsonObject, job: File, routes: Map<Int,Int> = emptyMap(),
+    fun convert(input: File, target: JsonObject, job: File, choice: ToolChoice? = null,
                 plate: Int? = null): Result {
         val project = input.inputStream().use { ProjectReader.inspect(it, job) }
         require(!project.previewError && project.plates.isNotEmpty())
-        return rebuild(input, project, target, job, routes, plate)
+        return rebuild(input, project, target, job, choice, plate)
     }
 
     internal class Index(val project: Project, val source: JsonObject) {
@@ -39,7 +39,7 @@ internal object CreatorArchive {
         val byObject = mutableMapOf<Int,MutableSet<Int>>()
         val byPlate = mutableMapOf<Int,MutableSet<Int>>()
 
-        fun plan(number: Int?, routes: Map<Int,Int> = emptyMap()): CreatorPlan {
+        fun plan(number: Int?, choice: ToolChoice? = null): CreatorPlan {
             val scoped = if (number == null) project else
                 project.copy(plates = listOf(project.plates.single { it.number == number }))
             require(scoped.plates.isNotEmpty() && scoped.plates.all { p -> p.objects.all { it.initial.onBed() } }) {
@@ -51,7 +51,7 @@ internal object CreatorArchive {
             used.addAll(global)
             for ((id, refs) in byObject) if (selection == null || id in selection.instances) used.addAll(refs)
             for ((id, refs) in byPlate) if (number == null || id == number) used.addAll(refs)
-            return CreatorPlan(scoped, used, routes, selection)
+            return CreatorPlan(scoped, used, choice, selection)
         }
     }
 
@@ -92,13 +92,15 @@ internal object CreatorArchive {
     }
 
     internal fun rebuild(input: File, project: Project, target: JsonObject, job: File,
-                         routes: Map<Int,Int> = emptyMap(), plate: Int? = null): Result = ZipFile(input).use { zip ->
+                         choice: ToolChoice? = null, plate: Int? = null): Result = ZipFile(input).use { zip ->
         val index = index(zip, project)
         val source = index.source
-        val plan = index.plan(plate, routes)
+        val plan = index.plan(plate, choice)
         val notes = sortedSetOf<String>()
-        if (project.physical.size > plan.physical.size)
-            notes.add("Removed ${project.physical.size-plan.physical.size} unused filament definition(s).")
+        if (project.physical.size > plan.colors.size)
+            notes.add("Removed ${project.physical.size-plan.colors.size} unused filament definition(s).")
+        if (plan.colors.size > plan.physical.size)
+            notes.add("Printed ${plan.colors.size} source colors with ${plan.physical.size} spools.")
         if (source.get("wipe_tower_rotation_angle")?.asDouble?.let { it != 0.0 } == true)
             notes.add("Tower rotation reset. Check clearance in Orca.")
         val config = plan.configure(target, source, notes)

@@ -11,6 +11,7 @@ import java.util.zip.ZipFile
 import java.util.zip.ZipOutputStream
 
 class CreatorExportTest : InstrumentationTestCase() {
+    private fun routes(vararg pairs: Pair<Int,Int>) = ToolChoice(pairs.toMap(),pairs.associate { it.second to it.first })
     private fun fixture(): ByteArray {
         val output = ByteArrayOutputStream()
         ZipOutputStream(output).use { zip ->
@@ -97,7 +98,7 @@ class CreatorExportTest : InstrumentationTestCase() {
             assertTrue(runCatching { index.plan(null) }.exceptionOrNull() is ToolLimit)
             assertEquals(listOf(1,4),index.plan(1).rows.map { it.id })
             assertEquals(listOf(2,3,4,5,6),index.plan(2).rows.map { it.id })
-            val saved = CreatorArchive.rebuild(input,project,target,job,mapOf(2 to 4,3 to 3,4 to 2,5 to 1),2)
+            val saved = CreatorArchive.rebuild(input,project,target,job,routes(2 to 4,3 to 3,4 to 2,5 to 1),2)
             val output = ProjectReader.inspectFile(saved.file)
             val plate = output.plates.single()
             assertEquals(1,plate.number)
@@ -131,7 +132,7 @@ class CreatorExportTest : InstrumentationTestCase() {
             val (project, export) = CreatorExport.inspect(context,input)
             requireNotNull(export)
             assertEquals(listOf(2,3),export.slots.map { it.id })
-            val saved = export.save(context,project,mapOf(2 to 4, 3 to 1))
+            val saved = export.save(context,project,routes(2 to 4, 3 to 1))
             try {
                 assertFalse(saved.location == input)
                 assertTrue(resolver.openInputStream(input)!!.use { original.contentEquals(it.readBytes()) })
