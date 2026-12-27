@@ -109,16 +109,16 @@ internal class SlicePanel(private val host: MainActivity, private val project: P
         label("${r.time}  ·  ${r.layers} layers  ·  %.1f g".format(r.grams), 17, mint, true)
         for (use in r.uses) addView(LinearLayout(context).apply {
             gravity = Gravity.CENTER_VERTICAL
-            val slot = input.choice.leads[use.row]?.let { project.rows[it - 1] }
             addView(View(context).apply {
-                background = shape(Color.parseColor(slot?.hex?.take(7) ?: "#808080"), 7)
+                background = shape(Color.parseColor(input.choice.spools[use.row]?.take(7) ?: "#808080"), 7)
             }, dp(26), dp(26))
             label("   Tool ${use.row}    %.1f g".format(use.grams) +
                 (if (use.tower >= .05) "  ·  %.1f g tower".format(use.tower) else "") +
                 (if (use.support >= .05) "  ·  %.1f g support".format(use.support) else ""), 15, Color.WHITE)
         }, LayoutParams(-1, -2).apply { bottomMargin = dp(4) })
-        if (input.choice.merged.isNotEmpty())
-            label("${input.choice.tools.size} source colors printed with ${input.choice.leads.size} spools", 14)
+        if (input.choice.blends.size > input.choice.used.size || input.choice.mixed.isNotEmpty())
+            label("${input.choice.blends.size} source colors printed with ${input.choice.used.size} spools" +
+                input.choice.mixed.size.let { if (it > 0) ", $it of them mixed" else "" }, 14)
         if (r.toolCommands > 0) label("${r.toolCommands} tool selections" +
             (r.firstRow?.let { "  ·  model starts with Tool $it" } ?: ""), 14)
         if (r.outside) label("Some paths leave the build area. Don’t print this slice.", 14, amber)

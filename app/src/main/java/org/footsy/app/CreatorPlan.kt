@@ -8,17 +8,24 @@ import kotlin.math.*
 // project rows are one-based. Orca writes T<row-1> and ignores filament_map when it
 // selects a tool, so each physical color is placed on the row of its chosen tool.
 // Paint, recipes and references follow the same row map. Skipped tools get unused rows.
-// Colors that share a tool are written as that tool's lead color. This needs an explicit choice.
+// Colors that share a tool become one row. A color made from several spools becomes one of
+// Orca's own mixed rows, which alternates whole layers. Both need an explicit choice.
 internal class ToolLimit(val colors: List<ColorRow>) : IllegalArgumentException("Requires ${colors.size} physical tools")
+
+/** The tower grows when layers get thinner, so a plate can fit at one height and not at another. */
+internal class TowerSpace(plate: Int) : IllegalArgumentException("No free space for the prime tower on plate $plate. " +
+    "Thinner layers need a larger tower, so try thicker layers. Otherwise move or remove a model in Orca first.")
 
 internal class CreatorPlan(val project: Project, used: Set<Int>, choice: ToolChoice? = null,
                            val selection: PlateSelection? = null) {
     /** Every source color the selection needs. */
     val colors: List<ColorRow>
-    /** The colors that are really loaded, one per used tool. */
-    val physical: List<ColorRow>
-    val mixes: List<ColorRow>
-    val rows: List<ColorRow>
+    /** One project row. [parts] are tool numbers with their share when the row is a mix. */
+    class Row(val hex: String, val parts: Map<Int, Double> = emptyMap(), val gradient: Gradient? = null)
+    /** The tools that are really used. */
+    val physical: List<Int>
+    val mixes: List<Row>
+    val rows: List<Row>
     val tools: List<Int>
     val choice: ToolChoice
     private val remap = IntArray(project.rows.size + 1)
@@ -34,24 +41,48 @@ internal class CreatorPlan(val project: Project, used: Set<Int>, choice: ToolCho
         colors = project.physical.filter { it.id in needed }
         require(colors.isNotEmpty())
         if (choice == null && colors.size > 4) throw ToolLimit(colors)
-        val tool = choice ?: ToolChoice.direct(colors.map { it.id })
+        val tool = choice ?: ToolChoice.direct(colors)
         this.choice = tool
-        require(tool.tools.keys == needed)
-        require(tool.merged.all { project.rows[it-1].material == project.rows[tool.printed(it)-1].material }) {
+        require(tool.blends.keys == needed)
+        physical = tool.used.toList()
+        for (t in physical) require(colors.filter { t in tool.blends.getValue(it.id).parts }.map { it.material }.toSet().size == 1) {
             "Only colors of the same material can share a tool"
         }
-        physical = colors.filter { tool.printed(it.id) == it.id }
-        val byTool = tool.leads.mapValues { project.rows[it.value-1] }
-        val changed = recipes.map { tool.apply(it, project.rows) }
-        mixes = changed.filter { it.recipe != null }
-        rows = (1..byTool.keys.max()).map { byTool[it] ?: ColorRow(0,"#808080",physical.first().material,null) } + mixes
+        val list = (1..physical.max()).map { Row(if (it in physical) tool.spools.getValue(it) else "#808080") }.toMutableList()
+        // Two colors with the same recipe are one row, so they never need a tool change between them.
+        val made = mutableMapOf<Blend, Int>()
+        for (row in colors) {
+            val blend = tool.blends.getValue(row.id)
+            remap[row.id] = blend.tool ?: made.getOrPut(blend) {
+                val printed = tool.printed(row, project.rows)
+                list.add(Row(printed.hex, printed.parts))
+                list.size
+            }
+        }
+        for (row in recipes) {
+            val printed = tool.printed(row, project.rows)
+            remap[row.id] = printed.parts.keys.singleOrNull() ?: run {
+                list.add(Row(printed.hex, printed.parts, printed.gradient))
+                list.size
+            }
+        }
+        rows = list
+        mixes = list.filter { it.parts.isNotEmpty() }
         require(rows.size <= 32) { "Orca paint supports at most 32 rows. Try lower tool numbers." }
-        rows.forEachIndexed { i, row -> if (row.id != 0) remap[row.id] = i+1 }
-        for (row in colors) remap[row.id] = tool.tools.getValue(row.id)
-        for ((old, new) in recipes.zip(changed)) if (new.recipe == null)
-            remap[old.id] = tool.tools.getValue(old.recipe!!.ids.first())
-        tools = rows.mapIndexed { i, row -> row.recipe?.let { tool.tools.getValue(it.ids.first()) } ?: (i+1) }
+        tools = rows.mapIndexed { i, row -> row.parts.keys.firstOrNull() ?: (i+1) }
     }
+
+    /** One real tool for a color, for settings where a mix makes no sense. */
+    fun plain(old: Int) = choice.blends[old]?.main ?: id(old)
+
+    /** Keep shells as thick as the author made them when layers get thinner. */
+    fun shells(layers: Int): Int {
+        val height = choice.height ?: return layers
+        return ceil(layers*maxOf(1.0, sourceHeight/height)-1e-6).toInt().coerceAtMost(100)
+    }
+    private var sourceHeight = .2
+
+    fun maps(old: Int) = remap[old] != 0
 
     fun id(old: Int): Int {
         require(old in remap.indices && (old == 0 || remap[old] != 0)) { "Unmapped filament" }
@@ -104,6 +135,7 @@ internal class CreatorPlan(val project: Project, used: Set<Int>, choice: ToolCho
             config["gcode_flavor"].asString == "klipper" &&
             config["nozzle_diameter"].asJsonArray.map { it.asString } == List(4) { "0.4" })
         val original = config.deepCopy()
+        sourceHeight = (source["layer_height"] ?: config["layer_height"])?.asString?.toDoubleOrNull() ?: .2
         val families = colors.map { it.material }.toSet()
         require(families.size == 1) { "Mixed material families need separate compatibility review" }
         val material = requireNotNull(target.getAsJsonObject("materials").get(families.single())) {
@@ -115,7 +147,7 @@ internal class CreatorPlan(val project: Project, used: Set<Int>, choice: ToolCho
         // Prevent desktop Orca from resolving these to its two-tool generic presets.
         val preset = material.get("filament_settings_id")?.asString ?: families.single()
         list("filament_settings_id", List(n) { "OpenCreator $preset (project)" })
-        fun byRow(key: String, get: (ColorRow) -> String) = list(key, rows.map(get))
+        fun byRow(key: String, get: (Row) -> String) = list(key, rows.map(get))
         fun flag(value: Boolean) = if (value) "1" else "0"
         fun fractions(values: List<Double>?) = values.orEmpty().joinToString(",") {
             java.math.BigDecimal.valueOf(it).stripTrailingZeros().toPlainString()
@@ -126,6 +158,11 @@ internal class CreatorPlan(val project: Project, used: Set<Int>, choice: ToolCho
             val safe = ProcessRules.value(key, value.asString, this)
             if (safe == null) notes.add("Target default for $key") else config.addProperty(key, safe)
         }
+        if (choice.height != null) for (key in listOf("layer_height","top_shell_layers","bottom_shell_layers")) {
+            val own = config[key]
+            if (key == "layer_height") config.addProperty(key, choice.height.toString())
+            else if (own != null && !source.has(key)) config.addProperty(key, shells(own.asInt).toString())
+        }
         config.addProperty("gcode_label_objects", "1")
         config.addProperty("exclude_object", "1")
         config.addProperty("enable_arc_fitting", "disabled")
@@ -133,16 +170,16 @@ internal class CreatorPlan(val project: Project, used: Set<Int>, choice: ToolCho
         config.addProperty("filament_map_mode", "Manual")
         config.addProperty("enable_mixed_color_sublayer", flag(project.sublayers))
         byRow("filament_colour") { it.hex }
-        byRow("filament_is_mixed") { flag(it.recipe != null) }
-        byRow("filament_mixed_components") { row -> row.recipe?.ids.orEmpty().joinToString(",") { id(it).toString() } }
-        byRow("filament_mixed_sublayer_ratios") { fractions(it.recipe?.ratios) }
-        byRow("filament_mixed_gradient") { flag(it.recipe?.gradient != null) }
-        byRow("filament_mixed_gradient_range") { fractions(it.recipe?.gradient?.range) }
-        byRow("filament_mixed_gradient_per_part") { flag(it.recipe?.gradient?.perPart == true) }
+        byRow("filament_is_mixed") { flag(it.parts.isNotEmpty()) }
+        byRow("filament_mixed_components") { it.parts.keys.joinToString(",") }
+        byRow("filament_mixed_sublayer_ratios") { fractions(it.parts.values.toList()) }
+        byRow("filament_mixed_gradient") { flag(it.gradient != null) }
+        byRow("filament_mixed_gradient_range") { fractions(it.gradient?.range) }
+        byRow("filament_mixed_gradient_per_part") { flag(it.gradient?.perPart == true) }
         byRow("filament_mixed_gradient_curve") { row ->
-            val curve = row.recipe?.gradient?.curve.orEmpty()
+            val curve = row.gradient?.curve.orEmpty()
             if (curve.isNotEmpty()) {
-                row.recipe!!.gradient!!.weights()
+                row.gradient!!.weights()
                 require(curve.split('|').all { knot -> knot.split(',').all {
                     it.length in 1..24 && it.toDoubleOrNull()?.let { x -> x.isFinite() && abs(x) <= 1e6 } == true
                 } })
@@ -184,9 +221,10 @@ internal class CreatorPlan(val project: Project, used: Set<Int>, choice: ToolCho
         val height = plate.objects.maxOf { it.initial.height } - plate.objects.flatMap { it.parts }.minOf { it.floor }.toDouble()
         val layer = minOf(num("layer_height"), c["initial_layer_print_height"]?.asDouble ?: 1.0).coerceAtLeast(.05)
         // Same size rule as Orca's estimate_wipe_tower_footprint() for this profile. Its mixed
-        // sublayers are not modelled there, so those projects keep a deeper reserve.
+        // sublayers are not modelled there, so those projects keep a deeper reserve. Mixes of
+        // whole layers never visit more than the loaded tools in one layer.
         val purge = num("prime_volume")*(physical.size-1)/(layer*width)*1.2
-        val depth = if (mixes.isNotEmpty()) maxOf(48.0, width, ceil(num("prime_volume")*(physical.size+1)/(layer*width))+8)
+        val depth = if (mixes.isNotEmpty() && project.sublayers) maxOf(48.0, width, ceil(num("prime_volume")*(physical.size+1)/(layer*width))+8)
             else maxOf(purge, stableDepth(height))*1.1
         // The stability cone is centered on the tower and adds area only beyond its body.
         val radius = if (c["wipe_tower_wall_type"].asString == "cone")
@@ -204,7 +242,7 @@ internal class CreatorPlan(val project: Project, used: Set<Int>, choice: ToolCho
         val best = generateSequence(sideX) { it+2 }.takeWhile { it <= maxX }.flatMap { px ->
             generateSequence(sideY) { it+2 }.takeWhile { it <= maxY }.map { py -> px to py }
         }.filter { clear(it.first,it.second) }.minByOrNull { hypot(it.first-x,it.second-y) }
-        requireNotNull(best) { "No free space for the prime tower on plate ${plate.number}. Move or remove a model in Orca first." }
+        if (best == null) throw TowerSpace(plate.number)
         notes.add("Moved tower on plate ${plate.number}")
         return best
     }

@@ -233,25 +233,48 @@ class MainActivity : Activity() {
         val combine = export.slots.size > 4
         if (combine) {
             label("${export.slots.size} colors on 4 tools",18,Color.WHITE,true)
-            label("The Creator 5 loads four spools, so some colors have to share. Footsy picked the four that change " +
-                "this model least. Tap a color to change it, then check the 3D view.",14,Color.parseColor("#FFCE89"))
-        } else label("Match each source color to its loaded tool. Tap a color to move it or share a tool.",14)
+            label("The Creator 5 loads four spools. Footsy picked the four that recreate this model best and mixes or " +
+                "combines the rest. Tap a spool or a color to change it, then check the 3D view.",14,Color.parseColor("#FFCE89"))
+        } else label("Load these spools. Tap a spool to change it, or a color to choose how it prints.",14)
         val counts = label("",15,mint)
         val slicer = if (SliceEngine.available(context)) SlicePanel(this@MainActivity, project, export) else null
         val colors = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
+        val spools = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
+        val tuning = LinearLayout(context)
+        addView(spools)
+        addView(tuning,LinearLayout.LayoutParams(-1,-2).apply { setMargins(0,dp(8),0,dp(8)) })
         addView(colors)
+        val blended = label("",13)
         var locked = false
         fun refresh() {
             val choice = export.choice!!
-            counts.text = listOfNotNull("${choice.leads.size}/4 tools", choice.merged.size.takeIf { it > 0 }?.let { "$it combined" },
-                "${export.selected.mixes} mixes", export.message).joinToString("  ·  ")
-            colors.removeAllViews()
-            for (row in export.slots) colors.addView(colorRow(project, export, row) {
-                export.selected.choice = it
+            val changed = choice.changed(project.rows)
+            counts.text = listOfNotNull("${choice.used.size}/4 tools", choice.mixed.size.takeIf { it > 0 }?.let { "$it mixed" },
+                (changed - choice.mixed.toSet()).size.takeIf { it > 0 }?.let { "$it combined" },
+                export.selected.mixes.takeIf { it > 0 }?.let { "$it author mixes" }, export.message).joinToString("  ·  ")
+            val change = { next: ToolChoice ->
+                export.selected.choice = next
                 refresh()
                 slicer?.refresh()
-            }.apply { isEnabled = !locked; alpha = if (locked) .5f else 1f },
+                Unit
+            }
+            fun View.locks() = apply { isEnabled = !locked; if (locked) alpha = .5f }
+            spools.removeAllViews()
+            spools.addView(spoolBar(export,change).apply { for (i in 0 until childCount) getChildAt(i).locks() })
+            tuning.removeAllViews()
+            fun tune(text: String, run: () -> Unit) = tuning.addView(Button(context).apply {
+                this.text = text
+                isAllCaps = false
+                setOnClickListener { run() }
+            }.locks(),LinearLayout.LayoutParams(0,-2,1f))
+            tune("Spool sets") { chooseSet(export,change) }
+            tune("%.2f mm layers".format(choice.height ?: export.selected.height)) { chooseHeight(export,change) }
+            colors.removeAllViews()
+            for (row in export.slots) colors.addView(colorRow(export,row,change).locks(),
                 LinearLayout.LayoutParams(-1,-2).apply { bottomMargin = dp(6) })
+            blended.visibility = if (choice.mixed.isEmpty()) View.GONE else View.VISIBLE
+            blended.text = "Mixed colors alternate whole layers, so they blend on sides and slopes. Flat tops show one spool. " +
+                "Colors on screen are an estimate. Thinner layers blend better but take longer."
         }
         fun lockColors(on: Boolean) { locked = on; refresh() }
         refresh()
@@ -281,8 +304,8 @@ class MainActivity : Activity() {
                         isEnabled = true
                         lockColors(false)
                         status.removeAllViews()
-                        result.onSuccess { status.label(it.summary,14,mint) }.onFailure {
-                            status.label("Couldn’t create a copy. Reopen the original and check its geometry, tower clearance and available storage.",14,Color.parseColor("#FFCE89"))
+                        result.onSuccess { status.label(it.summary,14,mint) }.onFailure { problem ->
+                            status.label((problem as? TowerSpace)?.message ?: "Couldn’t create a copy. Reopen the original and check its geometry, tower clearance and available storage.",14,Color.parseColor("#FFCE89"))
                         }
                     }
                 }
@@ -303,52 +326,134 @@ class MainActivity : Activity() {
         }
     }
 
-    /** One source color: how it looks in the file, what it prints as, and its tool. */
-    private fun colorRow(project: Project, export: CreatorExport, row: ColorRow, change: (ToolChoice) -> Unit): View {
+    private fun dot(hex: String, text: String) = android.text.SpannableStringBuilder()
+        .append("⬤",android.text.style.ForegroundColorSpan(Color.parseColor(hex.take(7))),0).append("   ").append(text)
+
+    private fun chip(hex: String?, size: Int = 30) = View(this).apply {
+        background = shape(if (hex == null) Color.TRANSPARENT else Color.parseColor(hex.take(7)),7).apply { setStroke(dp(1),0x50FFFFFF) }
+        layoutParams = LinearLayout.LayoutParams(dp(size),dp(size))
+    }
+
+    private fun describe(blend: Blend) = blend.tool?.let { "Tool $it" } ?:
+        blend.parts.toSortedMap().entries.joinToString(" + ") { (tool, layers) -> if (layers == 1) "T$tool" else "$layers× T$tool" }
+
+    /** One source color: how it looks in the file, what it prints as, and the tools that make it. */
+    private fun colorRow(export: CreatorExport, row: ColorRow, change: (ToolChoice) -> Unit): View {
         val choice = export.choice!!
-        val tool = choice.tools.getValue(row.id)
-        val printed = project.rows[choice.printed(row.id)-1]
+        val blend = choice.blends.getValue(row.id)
+        val look = choice.look(blend)
+        val same = look.equals(row.hex.take(7),true)
         val line = LinearLayout(this).apply {
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(10),dp(8),dp(10),dp(8))
             background = shape(Color.parseColor("#1C3138"),12)
         }
-        fun chip(hex: String) = line.addView(View(this).apply {
-            background = shape(Color.parseColor(hex.take(7)),7).apply { setStroke(dp(1),0x50FFFFFF) }
-        },dp(30),dp(30))
-        chip(row.hex)
-        if (printed.id != row.id) {
+        line.addView(chip(row.hex))
+        if (!same) {
             line.label("  →  ",16,Color.WHITE,true)
-            chip(printed.hex)
+            line.addView(chip(look))
         }
-        line.label(if (printed.id != row.id) "   #${row.id} prints as #${printed.id}" else "   #${row.id}   ${row.hex.take(7)}",15,Color.WHITE)
+        line.label("   #${row.id}" + if (same) "   ${row.hex.take(7)}" else if (blend.tool == null) "   mixed" else "   combined",15,Color.WHITE)
         line.addView(View(this),LinearLayout.LayoutParams(0,1,1f))
-        line.label(getString(R.string.choose_tool,tool),15,mint,true)
-        line.contentDescription = "Color ${row.id}, " + (if (printed.id != row.id) "prints as color ${printed.id}, " else "") + "tool $tool. Change"
+        line.label(describe(blend) + "  ▾",15,mint,true)
+        line.contentDescription = "Color ${row.id}, " + (if (same) "" else "changes, ") + "printed with ${describe(blend)}. Change"
         line.minimumHeight = dp(48)
         line.setOnClickListener {
-            val options = mutableListOf<Pair<String, () -> ToolChoice>>()
-            if (printed.id != row.id) options.add("Load this color on Tool $tool instead of #${printed.id}" to { choice.lead(row.id) })
-            for (t in 1..4) if (t != tool) {
-                val lead = choice.leads[t]
-                if (lead == null) options.add("Tool $t  ·  empty, print it separately" to {
-                    if (printed.id == row.id) choice.swap(row.id,t) else choice.share(row.id,t) })
-                else {
-                    if (row.material == project.rows[lead-1].material)
-                        options.add("Tool $t  ·  print in color #$lead" to { choice.share(row.id,t) })
-                    if (printed.id == row.id) options.add("Tool $t  ·  swap places with #$lead" to { choice.swap(row.id,t) })
-                }
-            }
-            // The first letter-sized block shows the color each choice prints in.
-            val names = options.map { (name, next) ->
-                val hex = next().let { n -> project.rows[n.printed(row.id)-1].hex.take(7) }
-                android.text.SpannableStringBuilder().append("⬤",android.text.style.ForegroundColorSpan(Color.parseColor(hex)),0)
-                    .append("   ").append(name)
-            }
-            android.app.AlertDialog.Builder(this).setTitle("Color #${row.id}   ${row.hex.take(7)}")
-                .setItems(names.toTypedArray()) { _, i -> change(options[i].second()) }.show()
+            val ranked = export.selected.ranked(row,choice)
+            val options = ranked.filter { it.tool != null } + ranked.filter { it.tool == null }.take(6)
+            android.app.AlertDialog.Builder(this).setTitle("Print color #${row.id} with")
+                .setItems(options.map { dot(choice.look(it), describe(it) + when (it) {
+                    blend -> "   (now)"; ranked.first() -> "   (closest)"; else -> "" }) }.toTypedArray()) { _, i ->
+                    change(choice.print(row.id,options[i])) }.show()
         }
         return line
+    }
+
+    /** The four spools side by side. A dimmed spool is loaded but not needed. */
+    private fun spoolBar(export: CreatorExport, change: (ToolChoice) -> Unit) = LinearLayout(this).apply {
+        val choice = export.choice!!
+        for (tool in 1..4) addView(LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            setPadding(0,dp(8),0,dp(8))
+            background = shape(Color.parseColor("#20373F"),12)
+            val hex = choice.spools[tool]
+            addView(chip(hex,34))
+            label("Tool $tool",13,if (hex == null) soft else Color.WHITE,true).gravity = Gravity.CENTER_HORIZONTAL
+            alpha = if (tool in choice.used) 1f else .55f
+            contentDescription = "Tool $tool, " + (hex?.let { "spool ${it.take(7)}" + if (tool in choice.used) "" else ", not needed" } ?: "empty") + ". Change"
+            setOnClickListener { chooseSpool(export,tool,change) }
+        },LinearLayout.LayoutParams(0,-2,1f).apply { if (tool > 1) marginStart = dp(6) })
+    }
+
+    private fun chooseSpool(export: CreatorExport, tool: Int, change: (ToolChoice) -> Unit) {
+        val choice = export.choice!!
+        val current = choice.spools[tool]
+        fun load(hex: String?) {
+            val spools = if (hex == null) choice.spools - tool else choice.spools + (tool to hex)
+            remember(spools)
+            change(export.selected.fit(spools,choice.height))
+        }
+        val options = mutableListOf<Pair<CharSequence, () -> Unit>>()
+        for (row in export.slots) if (choice.spools.values.none { it.equals(row.hex,true) })
+            options.add(dot(row.hex,"Load color #${row.id}") to { load(row.hex) })
+        for ((name, hex) in ToolChoice.BASICS) if (choice.spools.values.none { it.equals(hex,true) })
+            options.add(dot(hex,"Load $name") to { load(hex) })
+        options.add("Enter a color code" to {
+            val field = android.widget.EditText(this).apply {
+                setText(current?.take(7) ?: "#")
+                inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS
+                filters = arrayOf(android.text.InputFilter.LengthFilter(7))
+                setSelection(text.length)
+            }
+            android.app.AlertDialog.Builder(this).setTitle("Color of the spool on Tool $tool")
+                .setMessage("The code is often printed on the spool or its product page, for example #0086D6.")
+                .setView(field).setNegativeButton("Cancel",null).setPositiveButton("Load") { _, _ ->
+                    val hex = "#" + field.text.toString().trim().removePrefix("#")
+                    if (Regex("#[0-9A-Fa-f]{6}").matches(hex)) load(hex.uppercase(java.util.Locale.ROOT))
+                    else android.widget.Toast.makeText(this,"Use six digits or letters A to F after the #.",android.widget.Toast.LENGTH_LONG).show()
+                }.show()
+            Unit
+        })
+        for (other in 1..4) if (other != tool && (current != null || other in choice.spools))
+            options.add("Swap with Tool $other" to { change(choice.swap(tool,other)) })
+        if (current != null && choice.spools.size > 1) options.add("Leave Tool $tool empty" to { load(null) })
+        android.app.AlertDialog.Builder(this).setTitle("Spool on Tool $tool")
+            .setItems(options.map { it.first }.toTypedArray()) { _, i -> options[i].second() }.show()
+    }
+
+    /** The last spools the user chose by hand, offered again for the next model. */
+    private fun remember(spools: Map<Int, String>) = getPreferences(MODE_PRIVATE).edit()
+        .putString("spools",spools.entries.joinToString(" ") { "${it.key}=${it.value}" }).apply()
+    private fun remembered() = runCatching {
+        getPreferences(MODE_PRIVATE).getString("spools",null)!!.split(' ').associate { it.substringBefore('=').toInt() to it.substringAfter('=') }
+            .also { spools -> require(spools.all { (t, hex) -> t in 1..4 && Regex("#[0-9A-Fa-f]{6}([0-9A-Fa-f]{2})?").matches(hex) }) }
+    }.getOrNull()
+
+    private fun chooseSet(export: CreatorExport, change: (ToolChoice) -> Unit) {
+        val height = export.choice!!.height
+        val option = export.selected
+        val basics = ToolChoice.BASICS.toMap()
+        fun set(vararg names: String) = names.withIndex().associate { (i, n) -> i + 1 to basics.getValue(n) }
+        val own = option.suggested!!.spools
+        val sets = listOfNotNull("This model’s colors, with mixing" to { option.fit(own,height) },
+            "This model’s colors, no mixing" to { option.fit(own,height,false) },
+            "Cyan, magenta, yellow, black" to { option.fit(set("Cyan","Magenta","Yellow","Black"),height) },
+            "Cyan, magenta, yellow, white" to { option.fit(set("Cyan","Magenta","Yellow","White"),height) },
+            remembered()?.let { last -> "My last spools" to { option.fit(last,height) } })
+        android.app.AlertDialog.Builder(this).setTitle("Which spools are you loading?")
+            .setItems(sets.map { it.first }.toTypedArray()) { _, i -> change(sets[i].second()) }.show()
+    }
+
+    private fun chooseHeight(export: CreatorExport, change: (ToolChoice) -> Unit) {
+        val choice = export.choice!!
+        val option = export.selected
+        val heights = listOf<Double?>(null) + ToolChoice.HEIGHTS.filter { it != option.height }.reversed()
+        android.app.AlertDialog.Builder(this).setTitle("Layer height")
+            .setItems(heights.map { h -> if (h == null) "%.2f mm, from the file".format(option.height) else
+                "%.2f mm".format(h) + if (h < option.height) ", about %.1f× the layers".format(option.height/h) else "" }.toTypedArray()) { _, i ->
+                // A choice made by hand stays. Only the longest useful pattern depends on the height.
+                change(choice.copy(height = heights[i])) }.show()
     }
 
     private var layers: LayerScreen? = null
@@ -522,11 +627,11 @@ class MainActivity : Activity() {
         fun refresh() {
             val plate = view.plate
             val choice = conversion?.covering(plate.number)?.choice
-            val combined = choice != null && choice.merged.isNotEmpty()
+            val combined = choice != null && choice.changed(p.rows).isNotEmpty()
             look.visibility = if (combined) View.VISIBLE else View.GONE
             look.active(original)
             look.setText(if (original) R.string.look_original else R.string.look_printed)
-            view.paint(if (combined && !original) p.rows.map { choice!!.apply(it,p.rows) } else p.rows)
+            view.paint(if (combined && !original) p.rows.map { it.copy(hex = choice!!.printed(it,p.rows).hex) } else p.rows)
             title.text = getString(R.string.plate_title,plate.number)
             val ids = plate.spools(p)
             val mixes = plate.colors.count { p.rows[it-1].recipe != null }

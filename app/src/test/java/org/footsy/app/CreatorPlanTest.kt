@@ -5,7 +5,7 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class CreatorPlanTest {
-    private fun routes(vararg pairs: Pair<Int,Int>) = ToolChoice(pairs.toMap(),pairs.associate { it.second to it.first })
+    private fun routes(vararg pairs: Pair<Int,Int>) = ToolChoice(pairs.associate { it.second to "#112233" },pairs.associate { it.first to Blend.of(it.second) })
     private fun solids(n: Int) = (1..n).map { ColorRow(it, "#112233", "PLA", null) }
     private fun ramp() = Project(solids(5) + ColorRow(6,"#112233","PLA",
         Recipe(listOf(2,4), listOf(.4,.6), Gradient(listOf(.9,.1),"0,0.9|1,0.1",true))), true)
@@ -29,7 +29,7 @@ class CreatorPlanTest {
 
     @Test fun usesRecipeDependenciesAndRemapsPaint() {
         val plan = CreatorPlan(ramp(),setOf(3,5,6))
-        assertEquals(listOf(2,3,4,5),plan.physical.map { it.id })
+        assertEquals(listOf(2,3,4,5),plan.colors.map { it.id })
         assertEquals(5,plan.id(6))
         assertEquals("2C",plan.paint("3C"))
         assertEquals("42C1",plan.paint("83C1"))
@@ -39,7 +39,7 @@ class CreatorPlanTest {
 
     @Test fun skippedToolsGetUnusedRows() {
         val plan = CreatorPlan(Project(solids(2),false),setOf(1,2),routes(1 to 4,2 to 2))
-        assertEquals(listOf(0,2,0,1),plan.rows.map { it.id })
+        assertEquals(listOf("#808080","#112233","#808080","#112233"),plan.rows.map { it.hex })
         assertEquals(listOf(1,2,3,4),plan.tools)
         assertEquals(4,plan.id(1))
         assertEquals("1C",plan.paint("4"))
@@ -55,7 +55,7 @@ class CreatorPlanTest {
             "change_filament_gcode":"SOURCE","machine_max_speed_x":["999"],"nozzle_temperature":["900"],
             "post_process":["SOURCE"],"wall_loops":"3","sparse_infill_pattern":"zig-zag"}""").asJsonObject
         val result = plan.configure(target,raw,mutableSetOf())
-        assertEquals(listOf(5,3,4,2,6),plan.rows.map { it.id })
+        assertEquals(listOf(4,2,3,1,5),(2..6).map(plan::id))
         assertEquals(listOf(1,2,3,4,4),plan.tools)
         assertEquals("2C",plan.paint("3C"))
         assertEquals("1C",plan.paint("8"))
@@ -115,9 +115,10 @@ class CreatorPlanTest {
             ColorRow(9,"#777777","PLA",Recipe(listOf(4,6),listOf(.5,.5),Gradient(listOf(.9,.1),"",false))),true)
         val limit = assertThrows(ToolLimit::class.java) { CreatorPlan(p,(1..9).toSet()) }
         assertEquals((1..6).toList(),limit.colors.map { it.id })
-        val choice = ToolChoice(mapOf(1 to 1,2 to 1,3 to 2,4 to 3,5 to 4,6 to 3),mapOf(1 to 1,2 to 3,3 to 4,4 to 5))
+        val choice = ToolChoice(mapOf(1 to "#FF0000",2 to "#00FF00",3 to "#0000FF",4 to "#FFFFFF"),
+            mapOf(1 to 1,2 to 1,3 to 2,4 to 3,5 to 4,6 to 3).mapValues { Blend.of(it.value) })
         val plan = CreatorPlan(p,(1..9).toSet(),choice)
-        assertEquals(listOf(1,3,4,5,8),plan.rows.map { it.id })
+        assertEquals(1,plan.mixes.size)
         assertEquals(listOf(1,1,2,3,4,3,1,5,3),(1..9).map(plan::id))
         assertEquals(plan.paint("4"),plan.paint("8"))
         assertEquals(plan.paint("4"),plan.paint("4C"))
@@ -129,5 +130,36 @@ class CreatorPlanTest {
             result["filament_colour"].asJsonArray.take(4).map { it.asString })
         val petg = p.copy(rows = p.rows.map { if (it.id == 2) it.copy(material="PETG") else it })
         assertThrows(IllegalArgumentException::class.java) { CreatorPlan(petg,(1..9).toSet(),choice) }
+    }
+
+    @Test fun mixedColorsBecomeOrcaRecipes() {
+        val hex = listOf("#000000","#FFFF00","#FFFFFF","#6A00D5","#FF0000","#FF8000","#FF8100")
+        val p = Project(hex.mapIndexed { i, h -> ColorRow(i+1,h,"PLA",null) } +
+            ColorRow(8,"#777777","PLA",Recipe(listOf(6,5),listOf(.5,.5),null)),false)
+        val orange = Blend(mapOf(3 to 1,2 to 2))
+        val choice = ToolChoice(mapOf(1 to "#000000",2 to "#FFFF00",3 to "#FF0000",4 to "#FFFFFF"),
+            mapOf(1 to Blend.of(1),2 to Blend.of(2),3 to Blend.of(4),4 to Blend(mapOf(1 to 1,3 to 1)),
+                5 to Blend.of(3),6 to orange,7 to orange),.12)
+        val plan = CreatorPlan(p,(1..8).toSet(),choice)
+        assertEquals(listOf(1,2,4,5,3,6,6,7),(1..8).map(plan::id))
+        val result = plan.configure(target,JsonParser.parseString("""{"layer_height":"0.3","support_filament":"6",
+            "top_shell_layers":"4","bottom_shell_layers":"3","outer_wall_filament_id":"6"}""").asJsonObject,mutableSetOf())
+        fun row(key: String, i: Int) = result[key].asJsonArray[i-1].asString
+        assertEquals("2,3",row("filament_mixed_components",6))
+        assertEquals(listOf(2/3.0,1/3.0),row("filament_mixed_sublayer_ratios",6).split(',').map { it.toDouble() })
+        // The author's own half and half mix of orange and red, now made of yellow and red.
+        assertEquals("3,2",row("filament_mixed_components",7))
+        assertEquals(listOf(2/3.0,1/3.0),row("filament_mixed_sublayer_ratios",7).split(',').map { it.toDouble() })
+        assertEquals("0,0,0,0,1,1,1",result["filament_is_mixed"].asJsonArray.joinToString(",") { it.asString })
+        assertEquals("0",result["enable_mixed_color_sublayer"].asString)
+        // Supports use one real spool, walls keep the mix.
+        assertEquals("2",result["support_filament"].asString)
+        assertEquals("6",result["outer_wall_filament_id"].asString)
+        // Thinner layers keep the shell thickness of the file.
+        assertEquals("0.12",result["layer_height"].asString)
+        assertEquals("10",result["top_shell_layers"].asString)
+        assertEquals("8",result["bottom_shell_layers"].asString)
+        assertEquals("0.12",ProcessRules.value("layer_height","0.2",plan))
+        assertThrows(IllegalArgumentException::class.java) { choice.copy(height = .04) }
     }
 }

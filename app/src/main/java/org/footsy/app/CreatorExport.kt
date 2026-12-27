@@ -18,7 +18,16 @@ internal class CreatorExport private constructor(
 ) {
     /** [slots] are the source colors this selection needs. [choice] is null when it cannot be prepared. */
     class Option(val plate: Int?, val slots: List<ColorRow>, val message: String, val mixes: Int = 0,
-                 var choice: ToolChoice? = null) {
+                 var choice: ToolChoice? = null, val areas: Map<Int, Area> = emptyMap(),
+                 /** Layer height of the file, and the colors that a gradient needs unmixed. */
+                 val height: Double = .2, val plain: Set<Int> = emptySet()) {
+        /** Footsy's own suggestion, before any change by hand. */
+        val suggested = choice
+        /** Match every color again, after a change to the spools or the layer height. */
+        fun fit(spools: Map<Int, String>, layer: Double?, mix: Boolean = true) =
+            ToolChoice.fit(slots, spools, areas, layer ?: height, plain, mix).copy(height = layer)
+        fun ranked(row: ColorRow, choice: ToolChoice) =
+            ToolChoice.ranked(row.hex, choice.spools, areas[row.id], choice.height ?: height, row.id !in plain)
         val label = (plate?.let { "Plate $it" } ?: "All plates") + when {
             slots.isEmpty() -> " · unavailable"
             slots.size > 4 -> " · ${slots.size} colors on 4 tools"
@@ -44,11 +53,16 @@ internal class CreatorExport private constructor(
                     val p = ProjectReader.inspectFile(file)
                     val export = if (!available(context) || p.plates.isEmpty()) null else {
                         val index = runCatching { ZipFile(file).use { CreatorArchive.index(it,p) } }.getOrNull()
+                        val height = runCatching { index!!.source["layer_height"].asString.toDouble() }.getOrNull()
+                            ?.takeIf { it in .05..0.32 } ?: .2
+                        val plain = p.mixes.filter { it.recipe!!.gradient != null }.flatMap { it.recipe!!.ids }.toSet()
                         fun option(number: Int?): Option = try {
+                            var areas = emptyMap<Int, Area>()
                             val plan = try { requireNotNull(index).plan(number) } catch (e: ToolLimit) {
                                 if (e.colors.map { it.material }.toSet().size > 1 || e.colors.size > ToolChoice.MOST) throw e
                                 val plates = p.plates.filter { number == null || it.number == number }
-                                index!!.plan(number, ToolChoice.suggest(e.colors, ToolChoice.surface(p, plates)))
+                                areas = ToolChoice.surface(p, plates)
+                                index!!.plan(number, ToolChoice.suggest(e.colors, areas, height, plain))
                             }
                             val note = when (plan.colors.map { it.material }.toSet().singleOrNull()) {
                                 "PLA" -> "Generic PLA"
@@ -56,7 +70,7 @@ internal class CreatorExport private constructor(
                                 else -> null
                             }
                             if (note == null) Option(number,emptyList(),"Use one material family per copy, PLA or PETG.")
-                            else Option(number,plan.colors,note,plan.mixes.size,plan.choice)
+                            else Option(number,plan.colors,note,p.mixes.count { plan.maps(it.id) },plan.choice,areas,height,plain)
                         } catch (e: ToolLimit) {
                             Option(number,emptyList(),if (e.colors.size > ToolChoice.MOST)
                                 "Uses ${e.colors.size} colors, too many to combine for the Creator 5’s four tools."

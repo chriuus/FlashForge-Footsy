@@ -66,8 +66,8 @@ class SliceTest : InstrumentationTestCase() {
     private fun cancel() = instrumentation.runOnMainSync { SliceJobs.cancel() }
 
     private fun start(project: Project, export: CreatorExport, vararg tools: Int) = instrumentation.runOnMainSync {
-        begin(project, export, ToolChoice(export.slots.indices.associate { export.slots[it].id to tools[it] },
-            tools.indices.associate { tools[it] to export.slots[it].id }))
+        begin(project, export, ToolChoice(tools.indices.associate { tools[it] to export.slots[it].hex },
+            export.slots.indices.associate { export.slots[it].id to Blend.of(tools[it]) }))
     }
     private fun begin(project: Project, export: CreatorExport, choice: ToolChoice) =
         SliceJobs.start(context, SliceJobs.Input(export, project, export.selected.plate, export.selected.plate ?: 1, choice))
@@ -121,8 +121,8 @@ class SliceTest : InstrumentationTestCase() {
         withProject(6, 12) { project, export ->
             assertEquals(6, export.slots.size)
             val choice = export.choice!!
-            assertEquals(4, choice.leads.size)
-            assertEquals(2, choice.merged.size)
+            assertEquals(4, choice.used.size)
+            assertEquals(2, choice.changed(project.rows).size)
             instrumentation.runOnMainSync { begin(project, export, choice) }
             val state = await()
             assertTrue(state.toString(), state is SliceJobs.Done)
@@ -183,7 +183,38 @@ class SliceTest : InstrumentationTestCase() {
         }
     }
 
-    /** Optional private model staged as cache/slice-fixture.3mf. Reverses the tools to prove the assignment. */
+    fun testMixedColorAlternatesWholeLayers() {
+        if (!SliceEngine.available(context)) return
+        withProject(3, 12) { project, export ->
+            // The third block is two layers of the first spool for each layer of the second.
+            val mix = Blend(mapOf(2 to 2, 4 to 1))
+            val choice = ToolChoice(mapOf(2 to "#FFFF00", 4 to "#FF0000"),
+                mapOf(1 to Blend.of(2), 2 to Blend.of(4), 3 to mix), .24)
+            instrumentation.runOnMainSync { begin(project, export, choice) }
+            val state = await()
+            assertTrue(state.toString(), state is SliceJobs.Done)
+            val paths = LayerPaths.open((state as SliceJobs.Done).paths!!)
+            assertTrue("${paths.layers}", paths.layers in 49..51)
+            val count = mutableMapOf<Int, Int>()
+            for (layer in 0 until paths.layers) {
+                // Blocks start at x 100, 140 and 180. The tower and skirt are left out.
+                val data = paths.records(layer)
+                fun at(i: Int) = (data.getShort(i).toInt() and 65535) / 256f
+                val tools = (0 until paths.count(layer)).map { it * LayerPaths.RECORD }.filter {
+                    at(it) in 178f..200f && at(it + 2) in 98f..114f && data.get(it + 15).toInt() in 1..3
+                }.map { data.get(it + 14).toInt() + 1 }.toSet()
+                assertEquals("layer $layer uses one tool: $tools", 1, tools.size)
+                count.merge(tools.single(), 1, Int::plus)
+            }
+            assertEquals(setOf(2, 4), count.keys)
+            assertEquals(2.0, count.getValue(2).toDouble() / count.getValue(4), .15)
+        }
+    }
+
+    /**
+     * Optional private model staged as cache/slice-fixture.3mf. Reverses the tools to prove the assignment.
+     * slice-fixture.txt can hold a layer height and spool colors, separated by spaces.
+     */
     fun testStagedModel() {
         val staged = java.io.File(context.cacheDir, "slice-fixture.3mf")
         if (!SliceEngine.available(context) || !staged.exists()) return
@@ -191,11 +222,14 @@ class SliceTest : InstrumentationTestCase() {
             for (option in export.options.filter { it.choice != null }) {
                 export.selected = option
                 val name = option.plate?.toString() ?: ""
-                val n = export.choice!!.leads.size
+                val tuned = java.io.File(context.cacheDir, "slice-fixture.txt").takeIf { it.exists() }?.readText()?.trim()?.split(' ')
+                if (tuned != null) option.choice = option.fit(tuned.drop(1).withIndex().associate { (i, hex) -> i + 1 to hex }
+                    .ifEmpty { option.suggested!!.spools }, tuned[0].toDouble())
+                val n = export.choice!!.used.size
                 val began = SystemClock.uptimeMillis()
-                if (export.slots.size > 4) instrumentation.runOnMainSync { begin(project, export, export.choice!!) }
+                if (export.slots.size > 4 || tuned != null) instrumentation.runOnMainSync { begin(project, export, export.choice!!) }
                 else start(project, export, *IntArray(n) { n - it })
-                val state = await(400)
+                val state = await(1500)
                 assertTrue(state.toString(), state is SliceJobs.Done)
                 val turned = (state as SliceJobs.Done).report
                 // Left for the offline path comparison. The harness removes it.
@@ -211,7 +245,7 @@ class SliceTest : InstrumentationTestCase() {
                 instrumentation.sendStatus(2, android.os.Bundle().apply {
                     putString("stream", "\n$loaded\nTurned ${line(turned)} ms=${SystemClock.uptimeMillis() - began}\n")
                 })
-                assertEquals((0 until n).toSet(), turned.tools)
+                assertEquals(export.choice!!.used.map { it - 1 }.toSet(), turned.tools)
             }
         }
     }

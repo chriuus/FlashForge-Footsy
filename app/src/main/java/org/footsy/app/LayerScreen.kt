@@ -22,7 +22,7 @@ internal class LayerScreen(private val host: MainActivity, project: Project, pri
     private val amber = Color.parseColor("#FFCE89")
     private val panel = Color.parseColor("#20373F")
     private val toolColors = IntArray(4) { i ->
-        input.choice.leads[i + 1]?.let { Color.parseColor(project.rows[it - 1].hex.take(7)) and 0xFFFFFF } ?: 0x808080
+        input.choice.spools[i + 1]?.let { Color.parseColor(it.take(7)) and 0xFFFFFF } ?: 0x808080
     }
     val view = LayerView(host, toolColors)
     private var paths: LayerPaths? = null

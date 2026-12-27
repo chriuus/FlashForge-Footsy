@@ -101,6 +101,7 @@ internal object CreatorArchive {
             notes.add("Removed ${project.physical.size-plan.colors.size} unused filament definition(s).")
         if (plan.colors.size > plan.physical.size)
             notes.add("Printed ${plan.colors.size} source colors with ${plan.physical.size} spools.")
+        if (plan.choice.mixed.isNotEmpty()) notes.add("${plan.choice.mixed.size} colors are mixed by alternating layers.")
         if (source.get("wipe_tower_rotation_angle")?.asDouble?.let { it != 0.0 } == true)
             notes.add("Tower rotation reset. Check clearance in Orca.")
         val config = plan.configure(target, source, notes)

@@ -41,7 +41,8 @@ internal object ProcessRules {
     private val decimal = Regex("[0-9]{1,5}([.][0-9]{1,8})?%?")
 
     fun value(key: String, raw: String, plan: CreatorPlan): String? {
-        if (key in references) return plan.id(raw.toInt()).toString()
+        // Orca prints supports with one real filament.
+        if (key in references) return (if (key.startsWith("support_")) plan.plain(raw.toInt()) else plan.id(raw.toInt())).toString()
         if (key in flags) return raw.takeIf { it == "0" || it == "1" }
         if (key in enums) {
             val v = if (key in setOf("sparse_infill_pattern","internal_solid_infill_pattern") &&
@@ -50,7 +51,8 @@ internal object ProcessRules {
         }
         if (key in integers) {
             val low = if (key == "tree_support_wall_count" || key.startsWith("support_interface")) -1 else 0
-            return raw.toIntOrNull()?.takeIf { it in low..100 }?.toString()
+            val count = raw.toIntOrNull()?.takeIf { it in low..100 } ?: return null
+            return (if (key.endsWith("_shell_layers")) plan.shells(count) else count).toString()
         }
         if (key !in numeric || !decimal.matches(raw)) return null
         val number = raw.removeSuffix("%").toDouble()
@@ -62,6 +64,7 @@ internal object ProcessRules {
             key == "brim_width" -> !raw.endsWith("%") && number <= 50
             else -> number <= 1000
         }
+        if (valid && key == "layer_height") return (plan.choice.height ?: return raw).toString()
         return raw.takeIf { valid }
     }
 }
