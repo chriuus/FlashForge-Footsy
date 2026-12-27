@@ -14,7 +14,7 @@ import kotlin.concurrent.thread
  */
 internal object SliceJobs {
     data class Input(val export: CreatorExport, val project: Project, val plate: Int?, val number: Int,
-                     val choice: ToolChoice) {
+                     val choice: ToolChoice, val filaments: Map<Int, Filaments.Profile> = emptyMap()) {
         /** The layout when the job began. Later edits do not reach it. */
         val work = project.frozen()
         /** The same models in the same places as now. */
@@ -69,7 +69,7 @@ internal object SliceJobs {
             val prepared = runCatching {
                 check(current.directory.mkdirs())
                 check(current.directory.usableSpace > HEADROOM) { "Free at least 1 GB of storage before slicing." }
-                val result = input.export.convert(app, input.work, input.choice, input.plate, current.directory)
+                val result = input.export.convert(app, input.work, input.choice, input.plate, current.directory, input.filaments)
                 check(result.file.renameTo(File(current.directory, "project.3mf")))
                 result
             }

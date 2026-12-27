@@ -30,7 +30,7 @@ class PrinterLinkTest {
         }
     }
 
-    private val lanes = """"AFC_lane extruder0":{"map":["T2"],"color":"#C12E1F","material":"PLA","prep":true,"load":true},
+    private val lanes = """"AFC_lane extruder0":{"map":["T2"],"color":"#C12E1F","material":"PLA+","spool_vendor":"SUNLU","prep":true,"load":true},
         "AFC_lane extruder1":{"map":"T1","color":"8e9089ff","material":"PETG","tool_loaded":true},
         "AFC_lane extruder2":{"map":["T0"],"color":"","material":"","load":true},
         "AFC_lane extruder3":{"map":["T3"],"color":"#FFFFFF","material":"PLA","prep":false,"load":false,"tool_loaded":false}"""
@@ -42,7 +42,7 @@ class PrinterLinkTest {
             else -> """{"result":{"status":{$lanes}}}"""
         } }) { link, seen ->
             // T0 prints from the lane that is mapped to it, not from the first lane.
-            assertEquals(mapOf(1 to Spool(null, ""), 2 to Spool("#8E9089", "PETG"), 3 to Spool("#C12E1F", "PLA")), link.spools())
+            assertEquals(mapOf(1 to Spool(null, ""), 2 to Spool("#8E9089", "PETG"), 3 to Spool("#C12E1F", "PLA+", "SUNLU")), link.spools())
             assertEquals(3, seen.size)
             assertTrue(seen.all { it.startsWith("GET /printer/objects/list ") || it.startsWith("GET /printer/objects/query?") })
             assertTrue(seen.last().contains("AFC_lane%20extruder0&AFC_lane%20extruder1"))

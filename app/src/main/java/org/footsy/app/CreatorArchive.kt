@@ -41,7 +41,7 @@ internal object CreatorArchive {
         /** The same file with an edited layout. */
         fun on(edited: Project) = Index(edited,source,global,byObject,byPlate,plateCount)
 
-        fun plan(number: Int?, choice: ToolChoice? = null): CreatorPlan {
+        fun plan(number: Int?, choice: ToolChoice? = null, filaments: Map<Int, Filaments.Profile> = emptyMap()): CreatorPlan {
             val scoped = if (number == null) project else
                 project.copy(plates = listOf(project.plates.single { it.number == number }))
             require(scoped.plates.isNotEmpty() && scoped.plates.all { p -> p.printing.all { it.bounds.onBed() } }) {
@@ -55,7 +55,7 @@ internal object CreatorArchive {
             used.addAll(global)
             for ((id, refs) in byObject) if (id in selection.instances) used.addAll(refs)
             for ((id, refs) in byPlate) if (number == null || id == number) used.addAll(refs)
-            return CreatorPlan(scoped, used, choice, selection)
+            return CreatorPlan(scoped, used, choice, selection, filaments)
         }
     }
 
@@ -95,10 +95,10 @@ internal object CreatorArchive {
     }
 
     internal fun rebuild(input: File, project: Project, target: JsonObject, job: File,
-                         choice: ToolChoice? = null, plate: Int? = null): Result = ZipFile(input).use { zip ->
+                         choice: ToolChoice? = null, plate: Int? = null, filaments: Map<Int, Filaments.Profile> = emptyMap()): Result = ZipFile(input).use { zip ->
         val index = index(zip, project)
         val source = index.source
-        val plan = index.plan(plate, choice)
+        val plan = index.plan(plate, choice, filaments)
         val notes = sortedSetOf<String>()
         if (project.physical.size > plan.colors.size)
             notes.add("Removed ${project.physical.size-plan.colors.size} unused filament definition(s).")

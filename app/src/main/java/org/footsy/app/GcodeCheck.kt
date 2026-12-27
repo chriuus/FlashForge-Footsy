@@ -44,6 +44,7 @@ internal class GcodeCheck private constructor(private val tools: Set<Int>, priva
     private var firstHeight = 0.0
     private val target = IntArray(4) { -1 }
     private val hot = BooleanArray(4)
+    private val heats = Array(4) { sortedSetOf<Int>() }
     /** Tools that extruded before the file heated them. OpenCreator can do that from the settings block. */
     private val trusted = sortedSetOf<Int>()
     private var layers = -1
@@ -254,6 +255,7 @@ internal class GcodeCheck private constructor(private val tools: Set<Int>, priva
                 if (t !in tools || v['T']?.let { it != t.toDouble() } == true) return problem("Tool ${t + 1} is heated but this plate does not use it.")
                 if (s !in 0.0..nozzle.last.toDouble()) return problem("Tool ${t + 1} is set to %.0f °C. The limit for $family is ${nozzle.last}.".format(s))
                 target[t] = s.toInt()
+                if (s >= nozzle.first) heats[t].add(s.toInt())
                 // Standby needs a wait before the tool prints again.
                 if (s < nozzle.first) hot[t] = false else if (name == "M109") hot[t] = true
             }
@@ -312,6 +314,9 @@ internal class GcodeCheck private constructor(private val tools: Set<Int>, priva
             wrong("The bed temperature in the file’s settings is above $bed °C.")
         if (settings["gcode_flavor"] != "klipper" || settings["printer_settings_id"]?.contains("Creator 5") != true)
             wrong("The file was not made for a Creator 5 with OpenCreator.")
+        // Each tool has to be heated for its own filament.
+        for (t in tools) if (heats[t].any { heat -> NOZZLES.none { numbers(it)?.getOrNull(t) == heat.toDouble() } })
+            wrong("Tool ${t + 1} is heated to ${heats[t].joinToString(" and ")} °C, but its filament is set to ${numbers(NOZZLES[0])?.getOrNull(t)?.toInt()} °C.")
         val materials = settings["filament_type"]?.split(';')
         if (materials == null || tools.any { materials.getOrNull(it)?.trim('"', ' ') != family }) wrong("The file is not sliced for $family.")
         // With several tools Orca always heats and waits itself. Only a single-tool file may leave it to OpenCreator.

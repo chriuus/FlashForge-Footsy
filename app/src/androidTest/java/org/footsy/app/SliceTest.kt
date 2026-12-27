@@ -69,8 +69,8 @@ class SliceTest : InstrumentationTestCase() {
         begin(project, export, ToolChoice(tools.indices.associate { tools[it] to export.slots[it].hex },
             export.slots.indices.associate { export.slots[it].id to Blend.of(tools[it]) }))
     }
-    private fun begin(project: Project, export: CreatorExport, choice: ToolChoice) =
-        SliceJobs.start(context, SliceJobs.Input(export, project, export.selected.plate, export.selected.plate ?: 1, choice))
+    private fun begin(project: Project, export: CreatorExport, choice: ToolChoice, filaments: Map<Int, Filaments.Profile> = emptyMap()) =
+        SliceJobs.start(context, SliceJobs.Input(export, project, export.selected.plate, export.selected.plate ?: 1, choice, filaments))
 
     private fun await(seconds: Int = 90): SliceJobs.State {
         val end = SystemClock.uptimeMillis() + seconds * 1000
@@ -258,12 +258,15 @@ class SliceTest : InstrumentationTestCase() {
             for (option in export.options.filter { it.choice != null }) {
                 export.selected = option
                 val name = option.plate?.toString() ?: ""
-                val tuned = java.io.File(context.cacheDir, "slice-fixture.txt").takeIf { it.exists() }?.readText()?.trim()?.split(' ')
+                val tuned = java.io.File(context.cacheDir, "slice-fixture.txt").takeIf { it.exists() }?.readText()?.trim()?.lines()?.first()?.split(' ')
+                // One profile name per line for Tools 1 to 4, after the line with the height and colors.
+                val filaments = java.io.File(context.cacheDir, "slice-fixture.txt").takeIf { it.exists() }?.readLines().orEmpty().drop(1)
+                    .mapIndexedNotNull { i, name -> if (name.isBlank()) null else i + 1 to requireNotNull(export.filaments.named(name)) }.toMap()
                 if (tuned != null) option.choice = option.fit(tuned.drop(1).withIndex().associate { (i, hex) -> i + 1 to hex }
                     .ifEmpty { option.suggested!!.spools }, tuned[0].toDouble())
                 val n = export.choice!!.used.size
                 val began = SystemClock.uptimeMillis()
-                if (export.slots.size > 4 || tuned != null) instrumentation.runOnMainSync { begin(project, export, export.choice!!) }
+                if (export.slots.size > 4 || tuned != null) instrumentation.runOnMainSync { begin(project, export, export.choice!!, filaments) }
                 else start(project, export, *IntArray(n) { n - it })
                 val state = await(1500)
                 assertTrue(state.toString(), state is SliceJobs.Done)
@@ -271,7 +274,7 @@ class SliceTest : InstrumentationTestCase() {
                 // Left for the offline path comparison. The harness removes it.
                 state.gcode.copyTo(java.io.File(context.cacheDir, "slice-fixture$name.gcode"), true)
                 state.paths!!.copyTo(java.io.File(context.cacheDir, "slice-fixture$name.paths"), true)
-                export.convert(context, project, export.choice!!, option.plate, context.cacheDir).file
+                export.convert(context, project, export.choice!!, option.plate, context.cacheDir, filaments).file
                     .renameTo(java.io.File(context.cacheDir, "slice-fixture$name-copy.3mf"))
                 val loading = SystemClock.uptimeMillis()
                 val paths = LayerPaths.open(state.paths)

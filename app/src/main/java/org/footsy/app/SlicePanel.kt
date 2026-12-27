@@ -34,7 +34,8 @@ internal class SlicePanel(private val host: MainActivity, private val project: P
     }
 
     private fun current(input: SliceJobs.Input?) = input != null && input.export === export &&
-        input.plate == option.plate && input.choice == option.choice && input.fits(project)
+        input.plate == option.plate && input.choice == option.choice && input.fits(project) &&
+        input.filaments == host.profiles(export)
 
     fun refresh() {
         val state = SliceJobs.state
@@ -73,7 +74,7 @@ internal class SlicePanel(private val host: MainActivity, private val project: P
             SliceJobs.Canceled -> with(host) { label("Slicing canceled. Nothing was saved.", 14) }
             else -> Unit
         } else if (state is SliceJobs.Done && SliceJobs.input?.export === export)
-            with(host) { label("The plate, layout or tools changed since the last slice. Slice again to update it.", 14, amber) }
+            with(host) { label("The plate, layout, tools or filaments changed since the last slice. Slice again to update it.", 14, amber) }
         action(R.string.slice_plate, !(mine && state is SliceJobs.Done && state.paths != null)) {
             if (option.plate == null && project.plates.size > 1)
                 AlertDialog.Builder(context).setTitle("Slice which plate?")
@@ -108,7 +109,7 @@ internal class SlicePanel(private val host: MainActivity, private val project: P
 
     private fun start(number: Int) {
         if (!SliceJobs.working)
-            SliceJobs.start(context, SliceJobs.Input(export, project, option.plate, number, option.choice!!))
+            SliceJobs.start(context, SliceJobs.Input(export, project, option.plate, number, option.choice!!, host.profiles(export)))
     }
 
     private fun progress(state: SliceJobs.Working) {
@@ -138,7 +139,8 @@ internal class SlicePanel(private val host: MainActivity, private val project: P
             }, dp(26), dp(26))
             label("   Tool ${use.row}    %.1f g".format(use.grams) +
                 (if (use.tower >= .05) "  ·  %.1f g tower".format(use.tower) else "") +
-                (if (use.support >= .05) "  ·  %.1f g support".format(use.support) else ""), 15, Color.WHITE)
+                (if (use.support >= .05) "  ·  %.1f g support".format(use.support) else "") +
+                "\n   " + (input.filaments[use.row]?.name ?: Filaments.base(input.work.rows[input.choice.blends.keys.first() - 1].material)), 15, Color.WHITE)
         }, LayoutParams(-1, -2).apply { bottomMargin = dp(4) })
         if (input.choice.blends.size > input.choice.used.size || input.choice.mixed.isNotEmpty())
             label("${input.choice.blends.size} source colors printed with ${input.choice.used.size} spools" +

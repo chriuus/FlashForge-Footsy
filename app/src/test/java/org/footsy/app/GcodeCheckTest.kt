@@ -131,6 +131,10 @@ M73 P100 R0
         refused("appears twice", "; gcode_flavor = klipper", "; gcode_flavor = klipper\n; gcode_flavor = klipper")
         refused("not made for", "Flashforge Creator 5 0.4", "Bambu Lab H2D")
         assertFalse(check(good, family = "PETG").passed)
+        // Tool 2 waits for the heat of another filament.
+        val warm = good.replace("nozzle_temperature = 220,220", "nozzle_temperature = 220,230").replace("initial_layer = 220,220", "initial_layer = 220,230")
+        assertTrue(check(warm).problems.toString(), check(warm).problems.any { it.contains("its filament is set to 230") })
+        assertTrue(check(warm.replace("M109 S220 T1", "M109 S230 T1")).passed)
     }
 
     @Test fun refusesWrongToolsAndIncompleteFiles() {

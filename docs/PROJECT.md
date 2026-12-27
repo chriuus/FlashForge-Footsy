@@ -25,6 +25,8 @@ Evidence on 2026-12-27: the checker accepted 24 earlier OpenCreator slices from 
 
 **First print, prepared on 2026-12-27.** Two generated models were sliced on the phone with the owner’s loaded colors: one 25 mm black tile (3 min of printing, Tool 1 only) and eight small blocks with four spool colors and four mixes (37 min, 91 tool selections). Their start, tool-change and end commands have the same form as files from desktop Orca 2.5.4, apart from material values. A desktop slice of the same two projects was not possible, because no working desktop Orca was available. OpenCreator draws its purge line 10 mm from the models and does not know the tower. In the second model the tower is far from it, but that is not checked in general. Not printed yet.
 
+**Filament brands.** OpenCreator’s lanes report `spool_vendor` and `material`, and the remaining weight. Footsy matches brand and exact type to Orca’s profiles and does not guess: SUNLU “PLA” stays generic, because Orca only has SUNLU PLA+ and special types. Verified on the phone on 2026-12-27: with SUNLU PLA+ on Tools 2 to 4, model extrusion on those tools rose by exactly the flow ratio (1.0 against 0.98), Tool 1 and the tower did not change, and a hotter test profile heated only its own tool.
+
 ## What we agreed for the first release
 
 | Decision | User experience and reason |

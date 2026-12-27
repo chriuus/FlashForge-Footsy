@@ -13,7 +13,13 @@ import java.net.URLEncoder
 import java.util.Locale
 
 /** One loaded spool. [hex] is missing when the printer has filament but no color for it. */
-internal data class Spool(val hex: String?, val material: String = "") {
+internal data class Spool(val hex: String?, val material: String = "", val brand: String = "",
+                          /** Name of a filament profile picked by hand. Empty stands for the generic one. */
+                          val profile: String? = null) {
+    val title get() = "$brand $material".trim()
+    /** The same filament as far as the printer can tell, so a profile picked by hand still fits. */
+    fun like(other: Spool?) = other != null && hex == other.hex && material == other.material && brand == other.brand
+
     /** An unknown material counts as a match, because the printer often does not know it. */
     fun suits(family: String): Boolean {
         val own = material.trim().uppercase(Locale.ROOT)
@@ -126,12 +132,13 @@ internal class PrinterLink(address: String) {
                     Regex("T([0-3])").matchEntire(it.trim())?.groupValues?.get(1)?.toInt() }
                 // Without a map, a lane named after its toolhead feeds that toolhead.
                 val tools = map.ifEmpty { listOfNotNull(Regex(".* extruder([0-3])").matchEntire(name)?.groupValues?.get(1)?.toInt()) }
-                val spool = Spool(color(lane["color"].text()), lane["material"].text().orEmpty()
-                    .filter { it.isLetterOrDigit() || it in " +-/." }.trim().take(24))
+                val spool = Spool(color(lane["color"].text()), plain(lane["material"]), plain(lane["spool_vendor"]))
                 for (tool in tools) found.putIfAbsent(tool + 1, spool)
             }
             return found
         }
+
+        private fun plain(raw: JsonElement?) = raw.text().orEmpty().filter { it.isLetterOrDigit() || it in " +-/." }.trim().take(24)
 
         internal fun color(raw: String?): String? {
             val digits = raw.orEmpty().trim().removePrefix("#").removePrefix("0x").removePrefix("0X")

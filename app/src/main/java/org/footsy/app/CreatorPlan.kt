@@ -20,7 +20,9 @@ internal class TowerSpace(plate: Int) : IllegalArgumentException("No free space 
 internal class NothingToPrint(plate: Int) : IllegalArgumentException("Everything on plate $plate is turned off.")
 
 internal class CreatorPlan(val project: Project, used: Set<Int>, choice: ToolChoice? = null,
-                           val selection: PlateSelection? = null) {
+                           val selection: PlateSelection? = null,
+                           /** Filament profile per tool. A tool without one prints with the generic profile. */
+                           val filaments: Map<Int, Filaments.Profile> = emptyMap()) {
     /** Every source color the selection needs. */
     val colors: List<ColorRow>
     /** One project row. [parts] are tool numbers with their share when the row is a mix. */
@@ -146,10 +148,14 @@ internal class CreatorPlan(val project: Project, used: Set<Int>, choice: ToolCho
         }.asJsonObject
         val n = rows.size
         fun list(key: String, values: List<String>) = config.add(key, JsonArray().apply { values.forEach { add(it) } })
-        for ((key, value) in material.entrySet()) list(key, List(n) { value.asString })
+        // A mix has no filament of its own. Orca prints it with the filaments of its parts.
+        val profiles = tools.map { filaments[it] }
+        require(profiles.all { it == null || it.family == families.single() && material.keySet().containsAll(it.values.keys) })
+        for ((key, value) in material.entrySet()) list(key, profiles.map { it?.values?.get(key) ?: value.asString })
+        if (material.has("filament_vendor")) list("filament_vendor", profiles.map { it?.vendor ?: material["filament_vendor"].asString })
         // Prevent desktop Orca from resolving these to its two-tool generic presets.
         val preset = material.get("filament_settings_id")?.asString ?: families.single()
-        list("filament_settings_id", List(n) { "OpenCreator $preset (project)" })
+        list("filament_settings_id", profiles.map { "OpenCreator ${it?.name ?: preset} (project)" })
         fun byRow(key: String, get: (Row) -> String) = list(key, rows.map(get))
         fun flag(value: Boolean) = if (value) "1" else "0"
         fun fractions(values: List<Double>?) = values.orEmpty().joinToString(",") {
@@ -194,6 +200,8 @@ internal class CreatorPlan(val project: Project, used: Set<Int>, choice: ToolCho
         }
         for (key in listOf("filament_map","filament_map_2")) list(key, tools.map(Int::toString))
         list("filament_printable", List(n) { "15" })
+        // Names the filament of every column. Without it Orca prints all tools with the settings of the first.
+        list("filament_self_index", List(n) { "${it + 1}" })
         list("filament_volume_map", List(n) { "0" })
         list("extruder_type", List(4) { "Direct Drive" })
         list("flush_volumes_matrix", List(n*n) { "0" })

@@ -4,6 +4,26 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ToolChoiceTest {
+    @Test fun manyColorsFollowTheLoadedSpools() {
+        val colors = rows("#212121", "#FFEB3B", "#00BCD4", "#4CAF50", "#F4703F")
+        val option = CreatorExport.Option(null, colors, "", choice = ToolChoice.suggest(colors, emptyMap(), .2, emptySet()))
+        val ideal = option.choice
+        val here = mapOf(1 to "#212121", 2 to "#FFEB3B", 3 to "#00BCD4", 4 to "#E91E63")
+        option.arrange(here)
+        assertTrue(option.onPrinter)
+        assertEquals(here, option.choice!!.spools)
+        assertEquals(option.suggested, option.choice)
+        // Three spools or no printer: back to the best set for the model.
+        option.arrange(here - 4)
+        assertFalse(option.onPrinter)
+        option.arrange(emptyMap())
+        assertEquals(ideal!!.spools.values.toSet(), option.choice!!.spools.values.toSet())
+        // Up to four colors keep their own colors, on the tools that have them.
+        val few = CreatorExport.Option(null, colors.take(2), "", choice = ToolChoice.direct(colors.take(2)))
+        few.arrange(here.mapKeys { 5 - it.key })
+        assertEquals(mapOf(4 to "#212121", 3 to "#FFEB3B"), few.choice!!.spools)
+    }
+
     private fun rows(vararg hex: String) = hex.mapIndexed { i, h -> ColorRow(i + 1, h, "PLA", null) }
     private fun areas(vararg size: Double) = size.withIndex().associate { (i, s) -> i + 1 to Area(s) }
     private fun merge(colors: List<ColorRow>, areas: Map<Int, Area>) = ToolChoice.suggest(colors, areas, .2, mix = false)
@@ -66,6 +86,8 @@ class ToolChoiceTest {
         for (black in listOf("#1A1A1A", "#080A0D", "#000000")) for (height in listOf(.08, .3))
             assertEquals(4, ToolChoice.ranked("#3A3A3A", basics + (4 to black), null, height).first().tool)
         assertNotEquals(3, ToolChoice.ranked("#FFFFFF", basics, null, .3).first().tool)
+        assertTrue(ToolChoice.near("#C12E1F", "#E02020") && ToolChoice.near("#212121", "#3A3A3A"))
+        assertFalse(ToolChoice.near("#F4703F", "#E91E63") || ToolChoice.near("#E02020", "#E91E63") || ToolChoice.near("#00BCD4", "#0086D6"))
         // A flat top would show plain layers, so mixing is not suggested there.
         assertNotNull(ToolChoice.ranked("#FF8000", spools, Area(9.0, 1.0), .3).first().tool)
     }

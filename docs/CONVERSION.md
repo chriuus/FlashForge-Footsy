@@ -41,11 +41,15 @@ The standard repository build provides the inspector. Use a separately reviewed,
 From the repository root, create the ignored private/creator-assets directory, then run the following with the local profiles directory as PROFILES.
 
 ```bash
-python3 -B engine/pack_target.py "$PROFILES" private/creator-assets/creator-target.json
+python3 -B engine/pack_target.py "$PROFILES" private/creator-assets/creator-target.json "$ORCA/resources/profiles"
 ./gradlew --offline -PlocalCreator=true assembleDebug assembleDebugAndroidTest testDebugUnitTest lintDebug
 ```
 
 Add `-PlocalSlicer=true` to include the [locally built engine](../engine/README.md) and show **Slice plate** on ARM64 devices with Android 10 or later.
+
+`$ORCA` is a checkout of the OrcaSlicer revision that the engine is built from. This optional argument adds Orca’s PLA and PETG brand profiles for the Creator 5. The packer copies only a fixed list of numeric settings, such as temperature, flow and fan, and skips profiles outside the limits of the safety check. G-code, retraction and purge settings stay with the reviewed profile.
+
+**Filament per tool.** Every project row takes the profile of its tool. `filament_self_index` must name the filament of each column. Without it Orca silently uses the first column for all tools. `filament_printable` is 15 for every row, because Orca’s own brand presets allow only two tools and stop with a nozzle error.
 
 The packer requires a new output file. Keep this directory limited to the one JSON file. The opt-in debug APK embeds its contents. Do not publish private builds or local profile data. Android 10 or later is required for the Downloads write path. The source and output are distinct, and an input change since opening requires reopening. The file provider controls its own storage. Choose local files to stay offline.
 

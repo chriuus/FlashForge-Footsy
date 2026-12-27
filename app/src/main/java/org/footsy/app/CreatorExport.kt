@@ -11,7 +11,8 @@ import java.util.zip.ZipFile
 
 /** Retain the URI and a fingerprint only. Never trust a changed provider stream. */
 internal class CreatorExport private constructor(
-    private val uri: Uri, private val digest: ByteArray, private val index: CreatorArchive.Index?, options: List<Option>
+    private val uri: Uri, private val digest: ByteArray, private val index: CreatorArchive.Index?, options: List<Option>,
+    val filaments: Filaments
 ) {
     var options = options
         private set
@@ -66,9 +67,18 @@ internal class CreatorExport private constructor(
         /** Footsy's own suggestion, before any change by hand. */
         var suggested = choice
             private set
-        /** Follow the spools on the printer instead of the order of the file. */
+        /** The best spools for this model, whatever is on the printer. */
+        val ideal = choice
+        /** Footsy matched the model to the four spools on the printer. */
+        var onPrinter = false
+            private set
+        /**
+         * Follow the spools on the printer instead of the order of the file. A model with more than four colors
+         * has to be matched to some set of spools anyway, so four loaded ones are the natural set.
+         */
         fun arrange(loaded: Map<Int, String>) {
-            suggested = suggested?.arrange(loaded)
+            onPrinter = ideal != null && slots.size > 4 && loaded.size == 4
+            suggested = if (onPrinter) fit(loaded, null) else ideal?.arrange(loaded)
             choice = suggested
         }
         /** The four of these spools that recreate the selection best. */
@@ -94,6 +104,7 @@ internal class CreatorExport private constructor(
     val message get() = selected.message
     companion object {
         private const val ASSET = "creator-target.json"
+        private fun target(context: Context) = context.assets.open(ASSET).bufferedReader().use { JsonParser.parseReader(it).asJsonObject }
         fun available(context: Context) = Build.VERSION.SDK_INT >= 29 &&
             context.assets.list("")?.contains(ASSET) == true
 
@@ -104,7 +115,7 @@ internal class CreatorExport private constructor(
                     val p = ProjectReader.inspectFile(file)
                     val export = if (!available(context) || p.plates.isEmpty()) null else {
                         val index = runCatching { ZipFile(file).use { CreatorArchive.index(it,p) } }.getOrNull()
-                        CreatorExport(uri,sha.digest(),index,list(p) { option(index,p,it) }).also { it.towers(p) }
+                        CreatorExport(uri,sha.digest(),index,list(p) { option(index,p,it) },Filaments(target(context))).also { it.towers(p) }
                     }
                     p to export
                 }
@@ -131,8 +142,8 @@ internal class CreatorExport private constructor(
                 index!!.plan(number, ToolChoice.suggest(e.colors, areas, height, plain))
             }
             val note = when (plan.colors.map { it.material }.toSet().singleOrNull()) {
-                "PLA" -> "Generic PLA"
-                "PETG" -> "Flashforge HS PETG"
+                "PLA" -> "PLA"
+                "PETG" -> "PETG"
                 else -> null
             }
             if (note == null) Option(number,emptyList(),"Use one material family per copy, PLA or PETG.")
@@ -153,20 +164,20 @@ internal class CreatorExport private constructor(
 
     /** Build a sanitized copy in private storage. Saving and slicing share this one path. */
     internal fun convert(context: Context, project: Project, choice: ToolChoice, plate: Int?,
-                         directory: File): CreatorArchive.Result {
+                         directory: File, profiles: Map<Int, Filaments.Profile> = emptyMap()): CreatorArchive.Result {
         val sha = MessageDigest.getInstance("SHA-256")
         return requireNotNull(context.contentResolver.openInputStream(uri)).use { stream ->
             ProjectReader.withSnapshot(DigestInputStream(stream, sha), directory) { input ->
                 require(sha.digest().contentEquals(digest)) { "The original file changed. Open it again." }
-                val target = context.assets.open(ASSET).bufferedReader().use { JsonParser.parseReader(it).asJsonObject }
-                CreatorArchive.rebuild(input,project,target,directory,choice,plate)
+                CreatorArchive.rebuild(input,project,target(context),directory,choice,plate,profiles)
             }
         }
     }
 
-    fun save(context: Context, project: Project, choice: ToolChoice, plate: Int? = selected.plate): Saved {
+    fun save(context: Context, project: Project, choice: ToolChoice, plate: Int? = selected.plate,
+             profiles: Map<Int, Filaments.Profile> = emptyMap()): Saved {
         Downloads.require()
-        val result = convert(context, project, choice, plate, context.cacheDir)
+        val result = convert(context, project, choice, plate, context.cacheDir, profiles)
         try {
             val name = "Creator5-" + (plate?.let { "Plate-$it-" } ?: "") + System.currentTimeMillis() + ".3mf"
             val output = Downloads.save(context, name, "model/3mf") { out ->

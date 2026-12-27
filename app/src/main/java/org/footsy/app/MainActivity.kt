@@ -282,8 +282,9 @@ class MainActivity : Activity() {
         val combine = export.slots.size > 4
         if (combine) {
             label("${export.slots.size} colors on 4 tools",18,Color.WHITE,true)
-            label("The Creator 5 loads four spools. Footsy picked the four that recreate this model best and mixes or " +
-                "combines the rest. Tap a spool or a color to change it, then check the 3D view.",14,Color.parseColor("#FFCE89"))
+            label((if (export.selected.onPrinter && export.choice == export.selected.suggested) "Footsy matched this model to the four spools on your printer and mixes or combines the rest. " +
+                "Tap Spools to see if other colors would suit it better." else "The Creator 5 loads four spools. Footsy picked the four that recreate this model best and mixes or " +
+                "combines the rest.") + " Tap a spool or a color to change it, then check the 3D view.",14,Color.parseColor("#FFCE89"))
         } else label("Load these spools. Tap a spool to change it, or a color to choose how it prints.",14)
         val counts = label("",15,mint)
         val slicer = if (SliceEngine.available(context)) SlicePanel(this@MainActivity, project, export) else null
@@ -328,7 +329,7 @@ class MainActivity : Activity() {
                     listOfNotNull(if (ready.isEmpty()) null else "Already on your printer: ${tools(ready)}.",
                         if (near.isEmpty()) null else "Similar color on your printer: ${tools(near)}.",
                         if (need.isEmpty()) null else "Load ${tools(need)}.",
-                        other.entries.joinToString(" ") { (tool, spool) -> "Tool $tool holds ${spool.material}, but this copy needs $family." }.ifEmpty { null },
+                        other.entries.joinToString(" ") { (tool, spool) -> "Tool $tool holds ${spool.title}, but this copy needs $family." }.ifEmpty { null },
                         if (readAt == 0L) null else "Read from your printer at ${android.text.format.DateFormat.getTimeFormat(context).format(java.util.Date(readAt))}.").joinToString(" ")
                 }
             tune("Spools") { chooseSet(export,change) }
@@ -359,6 +360,7 @@ class MainActivity : Activity() {
             setOnClickListener {
                 val choice = export.choice!!
                 val work = project.frozen()
+                val filaments = profiles(export)
                 saving = true
                 open.isEnabled = false
                 selector?.isEnabled = false
@@ -368,7 +370,7 @@ class MainActivity : Activity() {
                 status.removeAllViews()
                 status.addView(loading(R.string.converting_project))
                 worker.execute {
-                    val result = runCatching { export.save(applicationContext, work, choice, plate) }
+                    val result = runCatching { export.save(applicationContext, work, choice, plate, filaments) }
                     runOnUiThread {
                         saving = false
                         if (isDestroyed || isFinishing) return@runOnUiThread
@@ -446,6 +448,7 @@ class MainActivity : Activity() {
     /** The four spools side by side. A dimmed spool is loaded but not needed. */
     private fun spoolBar(export: CreatorExport, change: (ToolChoice) -> Unit) = LinearLayout(this).apply {
         val choice = export.choice!!
+        val profiles = profiles(export)
         for (tool in 1..4) addView(LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
@@ -454,6 +457,7 @@ class MainActivity : Activity() {
             val hex = choice.spools[tool]
             addView(chip(hex,34))
             label("Tool $tool",13,if (hex == null) soft else Color.WHITE,true).gravity = Gravity.CENTER_HORIZONTAL
+            if (tool in choice.used) label(profiles[tool]?.name ?: Filaments.base(export.slots.first().material),11,soft).gravity = Gravity.CENTER_HORIZONTAL
             alpha = if (tool in choice.used) 1f else .55f
             contentDescription = "Tool $tool, " + (hex?.let { "spool ${it.take(7)}" + if (tool in choice.used) "" else ", not needed" } ?: "empty") + ". Change"
             setOnClickListener { chooseSpool(export,tool,change) }
@@ -504,18 +508,28 @@ class MainActivity : Activity() {
     /** What is on the printer, read from it or entered by hand. A spool without a color is loaded but unknown. */
     private fun saveLoaded(spools: Map<Int, Spool>) = getPreferences(MODE_PRIVATE).edit().remove("spools").apply {
         if (spools.isEmpty()) remove("loaded") else putString("loaded",spools.entries.joinToString(" ") { (tool, s) ->
-            "$tool=${s.hex.orEmpty()}" + if (s.material.isEmpty()) "" else "," + android.net.Uri.encode(s.material) })
+            "$tool=" + listOfNotNull(s.hex.orEmpty(),s.material,s.brand,s.profile).joinToString(",") { android.net.Uri.encode(it,"#") } })
     }.apply()
     private fun onPrinter(): Map<Int, Spool> = runCatching {
         getPreferences(MODE_PRIVATE).getString("loaded",null)!!.split(' ').associate {
-            val value = it.substringAfter('=')
-            it.substringBefore('=').toInt() to Spool(value.substringBefore(',').ifEmpty { null },android.net.Uri.decode(value.substringAfter(',',"")))
+            val value = it.substringAfter('=').split(',').map(android.net.Uri::decode)
+            it.substringBefore('=').toInt() to Spool(value[0].ifEmpty { null },value.getOrElse(1) { "" },value.getOrElse(2) { "" },value.getOrNull(3))
         }.also { spools -> require(spools.all { (t, s) -> t in 1..4 && (s.hex == null || Regex("#[0-9A-Fa-f]{6}").matches(s.hex)) }) }
     }.getOrDefault(emptyMap())
     /** Colors that this selection can really use. A spool of another material cannot stand in for it. */
     private fun loaded(option: CreatorExport.Option): Map<Int, String>? {
         val family = option.slots.firstOrNull()?.material ?: return null
         return onPrinter().filterValues { it.hex != null && it.suits(family) }.mapValues { it.value.hex!! }.ifEmpty { null }
+    }
+    /** The filament profile of each tool, for the spools that are really on the printer. A spool still to load prints with the generic one. */
+    internal fun profiles(export: CreatorExport): Map<Int, Filaments.Profile> {
+        val choice = export.choice ?: return emptyMap()
+        val family = export.slots.first().material
+        val here = onPrinter()
+        return choice.used.mapNotNull { tool ->
+            here[tool]?.takeIf { it.hex != null && ToolChoice.near(it.hex,choice.spools.getValue(tool)) }
+                ?.let { export.filaments.of(it,family) }?.let { tool to it }
+        }.toMap()
     }
     private fun follow(export: CreatorExport, all: Boolean) = export.options.forEach {
         if (all || it.choice == it.suggested) it.arrange(loaded(it).orEmpty())
@@ -533,7 +547,8 @@ class MainActivity : Activity() {
                 result.onSuccess { (clean, spools) ->
                     val before = onPrinter()
                     // Keep a color entered by hand when the printer only knows that something is loaded.
-                    saveLoaded(spools.mapValues { (tool, s) -> if (s.hex == null) s.copy(hex = before[tool]?.hex) else s })
+                    saveLoaded(spools.mapValues { (tool, s) -> (if (s.hex == null) s.copy(hex = before[tool]?.hex) else s)
+                        .let { if (it.like(before[tool])) it.copy(profile = before[tool]!!.profile) else it } })
                     getPreferences(MODE_PRIVATE).edit().putString("printer",clean).apply()
                     readAt = System.currentTimeMillis()
                 }
@@ -565,13 +580,26 @@ class MainActivity : Activity() {
         }
     }
 
+    /** The printer knows brand and type, but not every type has a profile, and some have several. */
+    private fun chooseProfile(export: CreatorExport, spool: Spool, family: String, done: (Spool) -> Unit) {
+        val own = export.filaments.of(spool.copy(profile = null),family)
+        val list = listOf("Automatic (" + (own?.name ?: Filaments.base(family)) + ")" to null, Filaments.base(family) to "") +
+            export.filaments.offer(spool,family).map { it.name to it.name }
+        android.app.AlertDialog.Builder(this).setTitle("Filament settings for ${spool.title.ifEmpty { family }}")
+            .setItems(list.map { it.first }.toTypedArray()) { _, i -> done(spool.copy(profile = list[i].second)) }
+            .setNegativeButton("Cancel",null).show()
+    }
+
     private fun printerSpools(export: CreatorExport, change: (ToolChoice) -> Unit) {
+        val family = export.slots.first().material
         val here = onPrinter()
         val choice = export.choice!!
         /** Mapping again keeps the chosen colors and only moves them between tools. */
         fun apply() {
             export.options.forEach { if (it !== export.selected && it.choice == it.suggested) it.arrange(loaded(it).orEmpty()) }
-            change(export.choice!!.arrange(loaded(export.selected).orEmpty()))
+            val option = export.selected
+            if (option.choice == option.suggested) option.arrange(loaded(option).orEmpty()).also { change(option.choice!!) }
+            else change(option.choice!!.arrange(loaded(option).orEmpty()))
         }
         fun save(spools: Map<Int, Spool>) {
             saveLoaded(spools)
@@ -583,20 +611,22 @@ class MainActivity : Activity() {
         val known = address
         options.add((if (known == null) "Read the spools from my printer" else "Read again") to { if (known == null) askPrinter(::again) else readNow(known,::again) })
         for (tool in 1..4) options.add(here[tool].let { spool ->
-            val text = "Tool $tool   " + listOfNotNull(spool?.material?.ifEmpty { null },spool?.hex ?: spool?.let { "color not set" })
+            val text = "Tool $tool   " + listOfNotNull(spool?.title?.ifEmpty { null },spool?.hex ?: spool?.let { "color not set" })
                 .joinToString("   ").ifEmpty { if (readAt > 0) "empty" else "not set" }
             if (spool?.hex != null) dot(spool.hex,text) else text
         } to {
-            val material = here[tool]?.material.orEmpty()
+            fun painted(hex: String) = (here[tool] ?: Spool(null)).copy(hex = hex)
             val picks = mutableListOf<Pair<CharSequence, () -> Unit>>()
+            here[tool]?.let { spool -> if (export.filaments.all.isNotEmpty() && spool.suits(family)) picks.add("Filament settings: " +
+                (export.filaments.of(spool,family)?.name ?: Filaments.base(family)) to { chooseProfile(export,spool,family) { save(here + (tool to it)); printerSpools(export,change) } }) }
             for ((name, hex) in ToolChoice.BASICS + listOf("Red" to "#C12E1F", "Orange" to "#FF6A13", "Green" to "#00AE42", "Blue" to "#0A2989", "Purple" to "#5E43B7", "Gray" to "#8E9089"))
-                picks.add(dot(hex,name) to { save(here + (tool to Spool(hex,material))); printerSpools(export,change) })
-            picks.add("Enter a color code" to { askColor(tool,here[tool]?.hex) { save(here + (tool to Spool(it,material))); printerSpools(export,change) } })
+                picks.add(dot(hex,name) to { save(here + (tool to painted(hex))); printerSpools(export,change) })
+            picks.add("Enter a color code" to { askColor(tool,here[tool]?.hex) { save(here + (tool to painted(it))); printerSpools(export,change) } })
             if (tool in here) picks.add("Empty" to { save(here - tool); printerSpools(export,change) })
             android.app.AlertDialog.Builder(this).setTitle("On Tool $tool now").setItems(picks.map { it.first }.toTypedArray()) { _, i -> picks[i].second() }.show()
             Unit
         })
-        options.add("Same as this plate shows" to { save(choice.spools.mapValues { Spool(it.value.take(7),export.slots.first().material) }) })
+        options.add("Same as this plate shows" to { save(choice.spools.mapValues { Spool(it.value.take(7),family) }) })
         if (known != null) {
             options.add("Change the printer’s address" to { askPrinter(::again) })
             options.add("Forget this printer" to { getPreferences(MODE_PRIVATE).edit().remove("printer").apply(); readAt = 0 })
@@ -614,7 +644,7 @@ class MainActivity : Activity() {
         val basics = ToolChoice.BASICS.toMap()
         val here = loaded(option).orEmpty()
         fun set(vararg names: String) = names.withIndex().associate { (i, n) -> i + 1 to basics.getValue(n) }
-        val own = option.suggested!!.spools
+        val own = option.ideal!!.spools
         val sets = listOfNotNull("Best color, from any spools" to { option.best((option.slots.map { it.hex } + basics.values + here.values),height) },
             "This model’s colors, with mixing" to { option.fit(own,height) },
             "This model’s colors, no mixing" to { option.fit(own,height,false) },

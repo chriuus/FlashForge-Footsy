@@ -103,8 +103,10 @@ internal data class ToolChoice(val spools: Map<Int, String>, val blends: Map<Int
         /** Closer than SAME is the same spool to the eye. Closer than NEAR is the same kind of color, such as two reds. */
         private const val SAME = .002
         private const val NEAR = .02
+        /** Close enough to print with. Orange and magenta are not, two reds are. */
+        private const val ALIKE = .005
         fun same(a: String, b: String) = apart(a, b) < SAME
-        fun near(a: String, b: String) = apart(a, b) < NEAR
+        fun near(a: String, b: String) = apart(a, b) < ALIKE
         private fun apart(a: String, b: String) = Mixer.gap(Mixer.lab(a), Mixer.lab(b), 1.0)
 
         /**
