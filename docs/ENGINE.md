@@ -21,6 +21,18 @@ The tests check an 80 mm perimeter on a 20 mm cube, 20 mm of painted edge, top a
 
 Open segments can appear at quantized paint edges, holes or non-manifold facets. The preview does not perform polygon joining, Boolean operations, modifier evaluation, adaptive layer scheduling, raft generation, interleaved mixed sublayers, support assignment, extrusion planning or machine output.
 
+## Closed outlines and wall centers in 0.4
+
+Wall preview intersects the original transformed facets before paint subdivision. Each intersection retains its source edge or vertex ID. Joining by rounded XY alone can merge unrelated contours. The graph keeps even a short connector whose ends round to the same coordinate. A closed ring must have degree two at every node. Open or ambiguous rings trigger a warning.
+
+Clipper2 2.0.1 comes from [the pinned OrcaSlicer 2.5.4 tree](https://github.com/OrcaSlicer/OrcaSlicer/tree/74449c731fb5ebcbb13dd950aa2016feef83a76c/deps_src/clipper2/Clipper2Lib). The vendored engine, offset sources and headers retain their copyright notices and Boost Software License 1.0. Footsy uses C runtime allocation in place of Orca's TBB allocator. Only the engine and offset sources are compiled. No downloaded build scripts or external runtime are used. Per-mesh even-odd fill respects holes. Each wall uses an absolute mitered inset from the same outline.
+
+The outer center is half the exterior line width inside the boundary. The first plane adds source elephant-foot compensation when present. Center spacing uses half the sum of adjacent widths less layer height times (1 − π/4). Explicit zero widths inherit the base line width. Defaults are 0.42 mm exterior, 0.45 mm interior, 0.50 mm first layer and two walls. Percentages assume a 0.4 mm nozzle. Preview supports one to eight passes and recognizes first and last single-wall flags.
+
+Validation used a 20 mm cube with a 0.2 mm first layer, 0.16 mm regular height, four walls and explicit inherited widths. Against the existing desktop Orca 2.5.4 slice of that same project, 125 planes yielded 500 closed loops. All 1,000 per-layer X center coordinates matched within 0.001 mm. A direct profile with different widths and a single-wall top is a different reference. This check does not validate extrusion or machine behavior.
+
+Mint and amber indicate outer and inner passes. The preview treats parts independently and can lose thin features at an inset. It cannot reproduce all variable-width walls, exposed tops, precise walls, gap fill, material segmentation, seams or flow. The original paint view stays available independently.
+
 ## Next build experiment
 
 1. Use an isolated Linux build environment and pin the reviewed sources and hashes. Audit transitive download and build steps before executing. Target the geometry and slicing libraries only. Omit update checks, Bambu networking, plugin execution, STEP and editing patches unrelated to 3MF.
@@ -28,4 +40,4 @@ Open segments can appear at quantized paint edges, holes or non-manifold facets.
 3. Exercise four solids, an unused row, fixed mixes, per-part gradients and multipart plates. Compare real toolpaths by height, physical tool, color location and extrusion. Check print start, temperature, purge, tower, end and configuration block against the desktop baseline. Keep printing disabled until reviewed.
 4. Record ARM64 peak memory, slice time, cancellation, repeated imports and thermal behavior. Revisit optional remote slicing only after on-device measurements.
 
-The 3D preview slider clips rendered triangles. Section mode computes actual mesh intersections. It does not generate toolpaths or prove a printable result.
+The 3D preview slider clips rendered triangles. Section mode computes mesh intersections and optional estimated wall centers. Neither view establishes printability.

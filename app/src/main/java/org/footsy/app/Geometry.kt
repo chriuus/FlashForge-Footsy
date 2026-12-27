@@ -10,13 +10,17 @@ data class Layout(
     val width: Float = 256f, val depth: Float = 256f,
     val towerX: List<Float> = emptyList(), val towerY: List<Float> = emptyList(),
     val towerWidth: Float = 28f, val tower: Boolean = false,
-    val layerHeight: Float = .2f, val firstHeight: Float = .2f
+    val layerHeight: Float = .2f, val firstHeight: Float = .2f,
+    val walls: WallPlan? = WallPlan()
 ) {
     companion object {
         fun read(text: String): Layout {
             val fields = mutableMapOf<String, List<String>>()
             val keys = setOf("printable_area", "wipe_tower_x", "wipe_tower_y", "prime_tower_width",
-                "enable_prime_tower", "layer_height", "initial_layer_print_height")
+                "enable_prime_tower", "layer_height", "initial_layer_print_height",
+                "wall_loops", "outer_wall_line_width", "inner_wall_line_width",
+                "initial_layer_line_width", "line_width", "elefant_foot_compensation",
+                "only_one_wall_first_layer", "only_one_wall_top", "top_one_wall_type")
             JsonReader(text.reader()).use { reader ->
                 reader.beginObject()
                 while (reader.hasNext()) {
@@ -43,7 +47,49 @@ data class Layout(
             return Layout(axis(0), axis(1), numbers("wipe_tower_x"), numbers("wipe_tower_y"),
                 (numbers("prime_tower_width").firstOrNull() ?: 28f).coerceIn(5f, 120f),
                 fields["enable_prime_tower"]?.firstOrNull() == "1",
-                spacing("layer_height"), spacing("initial_layer_print_height"))
+                spacing("layer_height"), spacing("initial_layer_print_height"), WallPlan.read(fields))
+        }
+    }
+}
+
+// Fixed-width preview for a 0.4 mm nozzle. These fallbacks are preview
+// dimensions only and never replace a printer or filament profile.
+data class WallPlan(val passes: Int = 2, val outer: Float = .42f, val inner: Float = .45f,
+                    val first: Float = .50f, val foot: Float = 0f,
+                    val oneFirst: Boolean = false, val oneTop: Boolean = false) {
+    internal fun insets(layout: Layout, z: Float, top: Float = Float.POSITIVE_INFINITY): FloatArray? {
+        val bottom = z < layout.firstHeight
+        val outside = if (bottom) first else outer
+        val inside = if (bottom) first else inner
+        val height = if (bottom) layout.firstHeight else layout.layerHeight
+        if (height > min(outside,inside)) return null
+        val overlap = height*(1f-PI.toFloat()/4f)
+        val start = outside/2f + if (bottom) foot else 0f
+        val next = if (bottom) layout.firstHeight + layout.layerHeight*.5f else z+layout.layerHeight
+        val count = if ((oneFirst && bottom) || (oneTop && next >= top-.0001f)) 1 else passes
+        return FloatArray(count) { i ->
+            if (i==0) start else start+(outside+inside)/2f-overlap+(i-1)*(inside-overlap)
+        }
+    }
+    companion object {
+        fun read(fields: Map<String,List<String>>): WallPlan? {
+            val count = (fields["wall_loops"]?.firstOrNull() ?: "2").toIntOrNull() ?: return null
+            val foot = (fields["elefant_foot_compensation"]?.firstOrNull() ?: "0").toFloatOrNull() ?: return null
+            if (count !in 1..8 || foot !in 0f..1f) return null
+            fun width(key: String, fallback: Float, inherited: Float = fallback): Float? {
+                val text = fields[key]?.firstOrNull()?.trim() ?: return fallback
+                val n = text.removeSuffix("%").toFloatOrNull() ?: return null
+                if (n == 0f) return inherited
+                val mm = if (text.endsWith('%')) n*.004f else n
+                return mm.takeIf { it in .2f..1f }
+            }
+            val base = width("line_width",.42f) ?: return null
+            val top = fields["top_one_wall_type"]?.firstOrNull()
+            return WallPlan(count,width("outer_wall_line_width",base) ?: return null,
+                width("inner_wall_line_width",.45f,base) ?: return null,
+                width("initial_layer_line_width",.50f,base) ?: return null,foot,
+                fields["only_one_wall_first_layer"]?.firstOrNull()=="1",
+                fields["only_one_wall_top"]?.firstOrNull()=="1" || top=="all top" || top=="topmost")
         }
     }
 }
@@ -70,7 +116,18 @@ data class Bounds(val l: Float, val b: Float, val r: Float, val t: Float, val he
 
 // GPU cache keys must never hash or compare the contents of the vertex buffer.
 class Mesh(val data: ByteBuffer, val bounds: Bounds, val colors: Set<Int>, val sourceFaces: Int,
-           val floor: Float = 0f)
+           val floor: Float = 0f, val topology: Topology? = null)
+
+class Topology(vertices: FloatArray, indices: IntArray) {
+    private val points = ByteBuffer.allocateDirect(vertices.size*4).order(ByteOrder.nativeOrder())
+    private val faces = ByteBuffer.allocateDirect(indices.size*4).order(ByteOrder.nativeOrder())
+    init {
+        points.asFloatBuffer().put(vertices)
+        faces.asIntBuffer().put(indices)
+    }
+    internal fun walls(z: Float, offsets: FloatArray, lines: ByteBuffer, stats: IntArray) =
+        Geometry.wallPaths(points,faces,z,offsets,lines,stats)
+}
 
 // Approximate saved curve knots linearly for display. Preserve tangents for slicing.
 internal fun Gradient.weights(): DoubleArray {
@@ -154,6 +211,8 @@ internal object Geometry {
     external fun expand(xyz: FloatArray, faces: IntArray, paint: ByteArray, base: Int,
                         usage: IntArray, limit: Int, destination: ByteBuffer?): Int
     external fun section(input: ByteBuffer, height: Float, lines: ByteBuffer): Int
+    external fun wallPaths(points: ByteBuffer, faces: ByteBuffer, height: Float, offsets: FloatArray,
+                           lines: ByteBuffer, stats: IntArray): Int
 }
 
 internal class RawMesh {
@@ -163,6 +222,7 @@ internal class RawMesh {
     private var written = 0
     private var nv = 0
     val vertexCount get() = nv/3
+    val topologyBytes get() = (nv+nf)*4
     private var nf = 0
     fun vertex(x: Float, y: Float, z: Float) {
         if (nv == vertices.size) vertices = vertices.copyOf(nv*2)
@@ -174,7 +234,8 @@ internal class RawMesh {
         for (digit in code) paint[written++] = digit.digitToInt(16).toByte()
         faces[nf++] = a; faces[nf++] = b; faces[nf++] = c; faces[nf++] = written
     }
-    fun build(chain: List<Transform>, x: Float, y: Float, base: Int, count: Int, budget: Int): Mesh {
+    fun build(chain: List<Transform>, x: Float, y: Float, base: Int, count: Int, budget: Int,
+              keepTopology: Boolean = true): Mesh {
         require(nv > 0 && nf > 0)
         val xyz = vertices.copyOf(nv)
         var l = Float.MAX_VALUE; var r = -l; var b = l; var t = -l; var h = -l
@@ -193,6 +254,7 @@ internal class RawMesh {
         require(n in 1..budget)
         val data = ByteBuffer.allocateDirect(n*24).order(ByteOrder.nativeOrder())
         require(Geometry.expand(xyz,ids,codes,base,used,n,data) == n)
-        return Mesh(data, Bounds(l,b,r,t,h), used.indices.filter { used[it]!=0 }.toSet(), nf/4,floor)
+        return Mesh(data, Bounds(l,b,r,t,h), used.indices.filter { used[it]!=0 }.toSet(), nf/4,floor,
+            if (keepTopology) Topology(xyz,ids) else null)
     }
 }

@@ -8,6 +8,11 @@
     <string name="section_empty">No visible mesh intersects this height.</string>
     <string name="section_height">Section %1$d of %2$d • Z %3$.3f mm</string>
     <string name="note_section">Surface intersections at nominal layer heights. No extrusion paths, supports or tower.</string>
+    <string name="wall_loops">Closed loops  %1$d  •  Double-tap for detail\nMint = outer wall   ·   Amber = inner walls</string>
+    <string name="wall_open">This section has an open or ambiguous outline. Try a nearby height or the painted view.</string>
+    <string name="wall_empty">No wall fits here. Check the painted outline or change height.</string>
+    <string name="wall_settings">Wall settings outside preview limits. Use the painted view.</string>
+    <string name="note_walls">Estimated centerlines per part, using fixed widths. Colors show wall type. No infill or print commands.</string>
     <string name="view_plate">View plate in 3D</string>
     <string name="plate_title">Plate %1$d    ·    Creator 5</string>
     <string name="plate_summary">Mesh slots %1$s    •    Mixes %2$d</string>

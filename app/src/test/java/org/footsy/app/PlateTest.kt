@@ -23,6 +23,26 @@ class PlateTest {
         assertEquals(0f, orbitTilt(.65f, 1000f, 1000))
     }
 
+    @Test fun wallOffsetsUseWidthInheritanceAndFirstLayerCompensation() {
+        val l = Layout.read("""{"line_width":"0.42","outer_wall_line_width":"0",
+            "inner_wall_line_width":"0","initial_layer_line_width":"0",
+            "elefant_foot_compensation":"0.1","wall_loops":"4","layer_height":"0.16"}""")
+        assertArrayEquals(floatArrayOf(.31f,.687f,1.064f,1.441f),l.walls!!.insets(l,.1f),.00051f)
+        assertArrayEquals(floatArrayOf(.21f,.596f,.981f,1.367f),l.walls.insets(l,2f),.00051f)
+    }
+
+    @Test fun wallLimitsAndTerminalLayer() {
+        val l = Layout.read("""{"wall_loops":"3","only_one_wall_first_layer":"1",
+            "top_one_wall_type":"all top","outer_wall_line_width":"105%"}""")
+        assertEquals(.42f,l.walls!!.outer,.00001f)
+        assertEquals(1,l.walls.insets(l,.1f,10f)!!.size)
+        assertEquals(3,l.walls.insets(l,.3f,10f)!!.size)
+        assertEquals(1,l.walls.insets(l,9.9f,10f)!!.size)
+        assertNull(Layout.read("""{"wall_loops":"0"}""").walls)
+        assertNull(Layout.read("""{"wall_loops":"999"}""").walls)
+        assertNull(Layout.read("""{"line_width":"NaN"}""").walls)
+    }
+
     @Test fun sectionCentersFollowSourceLayerHeights() {
         val layout = Layout.read("""{"initial_layer_print_height":"0.2","layer_height":"0.08"}""")
         val heights = SectionPlanes(layout,1.03f)

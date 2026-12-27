@@ -4,7 +4,7 @@ FlashForge Footsy is an independent Android app for inspecting the colors in Bam
 
 ## What works today
 
-**0.3.0-dev** adds a Section view powered by OrcaSlicer’s triangle intersection routine. Select a local 3MF up to 128 MiB. Footsy opens supported geometry in a temporary layout editor on a 256 mm Creator 5 bed. The filament inspector shows physical definitions, fixed mixes, gradient direction, per-part flags and mixed sublayer status. The app works offline and requests no Android permissions.
+**0.4.0-dev** adds an estimated wall preview alongside the painted cross-sections. Select a local 3MF up to 128 MiB. Footsy opens supported geometry in a temporary layout editor on a 256 mm Creator 5 bed. The filament inspector shows physical definitions, fixed mixes, gradient direction, per-part flags and mixed sublayer status. The app works offline and requests no Android permissions.
 
 The plate lists source slots referenced by the visible mesh, including recipe dependencies. Filaments lists all definitions, including unused colors. Support and feature assignments can require other spools. Print toolpaths, printer connections and project export are still in development. Changes are temporary and the original file stays untouched.
 
@@ -29,7 +29,8 @@ These features are planned. Neither printer has been validated with the Android 
 4. Tap **Move** for the top view. Drag a model or the amber tower. Bounds warnings use rectangles. **Reset** returns to the initial preview. **Next plate** cycles populated plates.
 5. Tap **Tower on** to hide a source tower for a bin preview. This has no firmware effect. The estimate uses the project width and a placeholder 32 mm depth. Invalid placements may be moved. Verify all clearances in a slicer.
 6. Tap **Section** to view painted outlines at a selected height. Drag to pan, pinch to zoom and use **− 1** or **+ 1** to step between nominal layers. The outlines show where the surface intersects the plane. No toolpaths or support structures are generated.
-7. Tap **Filaments** to inspect definitions. A row such as **#2 40% + #4 60%** refers to two source IDs. Physical head assignments are a later step.
+7. In **Section**, tap **Wall preview** to see estimated outer wall centers in mint and inner wall centers in amber. Double-tap a detail to magnify it. Double-tap again for the full bed. Switch back to **Painted outline** to inspect colors at the same height. Wall calculations are per part, with fixed widths. They do not predict all of Orca's variable-width behavior.
+8. Tap **Filaments** to inspect definitions. A row such as **#2 40% + #4 60%** refers to two source IDs. Physical head assignments are a later step.
 
 ## Build from source
 
@@ -44,5 +45,7 @@ The first build needs Gradle, Google and Maven repositories. Add `--offline` onc
 ## License
 
 [GNU AGPL v3 or later](LICENSE) for Footsy source. The [section adapter](app/src/main/cpp/orca_facet.inc) includes a modified routine from OrcaSlicer 2.5.4. See [source attribution and limitations](docs/ENGINE.md). The Gradle wrapper and third-party build and runtime dependencies retain their own licenses. No upstream slicer binaries, private presets, sample models or printer credentials are distributed here.
+
+The native wall estimator uses [Clipper2](app/src/main/cpp/clipper2) under the [Boost Software License 1.0](app/src/main/cpp/clipper2/LICENSE_1_0.txt).
 
 This community project is independent of Flashforge, Bambu Lab and the OpenCreator team.

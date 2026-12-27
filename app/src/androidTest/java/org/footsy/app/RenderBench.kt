@@ -68,6 +68,18 @@ class RenderBench : InstrumentationTestCase() {
             assertEquals(9,counts.size)
             assertTrue(counts.all { it >= 0 } && counts.any { it > 0 })
             report("planes=${grid.count} segments=$counts medianSectionUs=${sections.sorted()[4]}")
+            counts.clear()
+            val wallTimes = (1..9).map {
+                val z = grid.center((grid.count-1)*it/10)
+                renderer.frame = Frame(parts,0f,0f,1f,512f,z,walls=true)
+                measureNanoTime {
+                    renderer.onDrawFrame(null)
+                    GLES30.glFinish()
+                    check(GLES30.glGetError()==GLES30.GL_NO_ERROR)
+                } / 1000
+            }
+            report("walls=$counts medianWallUs=${wallTimes.sorted()[4]}")
+            assertTrue(counts.size==9 && counts.all { it >= 0 } && counts.any { it > 0 })
             timedFrame(1)
         } finally {
             eglMakeCurrent(display,EGL_NO_SURFACE,EGL_NO_SURFACE,EGL_NO_CONTEXT)

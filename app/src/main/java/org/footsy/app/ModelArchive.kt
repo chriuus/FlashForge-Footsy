@@ -34,6 +34,7 @@ internal class ModelArchive(private val zip: ZipFile, private val layout: Layout
     private var faces = 0
     private var nibbles = 0
     private var leaves = 5_000_000
+    private var topologyBudget = 32 * 1024 * 1024
     private var references = 0
     private var transformedVertices = 0
     private var traversals = 0
@@ -67,7 +68,9 @@ internal class ModelArchive(private val zip: ZipFile, private val layout: Layout
                     transformedVertices += mesh.vertexCount
                     require(transformedVertices <= 3_000_000)
                     val base = bases[id to k.id] ?: bases[id to 0] ?: 1
-                    val part = mesh.build(chain,x,y,base,colors,leaves)
+                    val keep = mesh.topologyBytes <= topologyBudget
+                    if (keep) topologyBudget -= mesh.topologyBytes
+                    val part = mesh.build(chain,x,y,base,colors,leaves,keep)
                     leaves -= part.data.capacity()/24
                     parts.add(part)
                 } else {

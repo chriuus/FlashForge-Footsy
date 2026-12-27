@@ -258,6 +258,9 @@ class MainActivity : Activity() {
         panel.addView(height)
         val slider = SeekBar(this).apply { max = 100; progress = 100 }
         panel.addView(slider,-1,dp(42))
+        val sectionModes = row()
+        val painted = sectionModes.control("Painted outline")
+        val walls = sectionModes.control("Wall preview")
         val modes = row()
         val orbit = modes.control("3D view")
         val move = modes.control("Move")
@@ -274,14 +277,20 @@ class MainActivity : Activity() {
         val note = TextView(this).apply { textSize = 12f; setTextColor(soft); setPadding(dp(2),dp(8),0,0) }
         panel.addView(note)
         var planes: SectionPlanes? = null
+        var wallMode = false
         var updating = false
         view.onSectionResult { count ->
             if (planes != null) {
-                status.setText(when {
-                    count < 0 -> R.string.section_limit
-                    count == 0 -> R.string.section_empty
-                    else -> R.string.section_hint
-                })
+                status.setTextColor(if (count<0) Color.parseColor("#FFCE89") else soft)
+                status.text = when {
+                    count == -3 -> getString(R.string.wall_settings)
+                    count == -2 -> getString(R.string.wall_open)
+                    count < 0 -> getString(R.string.section_limit)
+                    wallMode && count == 0 -> getString(R.string.wall_empty)
+                    wallMode -> getString(R.string.wall_loops,count)
+                    count == 0 -> getString(R.string.section_empty)
+                    else -> getString(R.string.section_hint)
+                }
             }
         }
         fun setHeight(progress: Int) {
@@ -291,7 +300,7 @@ class MainActivity : Activity() {
                 height.text = getString(R.string.section_height,progress+1,grid.count,z)
                 prevLayer.isEnabled = progress > 0
                 nextLayer.isEnabled = progress < grid.count-1
-                view.sectionAt(z)
+                view.sectionAt(z,wallMode)
                 return
             }
             view.clip(progress)
@@ -314,6 +323,9 @@ class MainActivity : Activity() {
                 else "Drag to orbit • pinch to zoom",warn).joinToString("\n")
             status.setTextColor(if (warn==null) soft else Color.parseColor("#FFCE89"))
             val inspecting = planes != null
+            sectionModes.visibility = if (inspecting) View.VISIBLE else View.GONE
+            painted.active(!wallMode)
+            walls.active(wallMode)
             orbit.active(!view.moving && !inspecting); move.active(view.moving); reset.active(false)
             section.active(inspecting)
             for (step in listOf(prevLayer,nextLayer)) {
@@ -325,6 +337,7 @@ class MainActivity : Activity() {
             tower.active(plate.showTower)
             tower.setText(if (plate.showTower) R.string.tower_on else R.string.bin_mode)
             note.setText(when {
+                inspecting && wallMode -> R.string.note_walls
                 inspecting -> R.string.note_section
                 plate.tower == null -> R.string.note_no_tower
                 plate.showTower -> R.string.note_tower
@@ -335,6 +348,7 @@ class MainActivity : Activity() {
         fun mode(plate: Plate, moving: Boolean, inspecting: Boolean, resetHeight: Boolean = false) {
             val old = slider.progress
             val wasSection = planes != null
+            if (!inspecting) wallMode = false
             updating = true
             view.switch(plate,moving)
             planes = if (inspecting) SectionPlanes(p.layout,plate.objects.maxOf { it.initial.height }) else null
@@ -349,6 +363,8 @@ class MainActivity : Activity() {
         }
         orbit.setOnClickListener { mode(view.plate,false,false) }
         move.setOnClickListener { mode(view.plate,true,false) }
+        painted.setOnClickListener { wallMode=false; refresh() }
+        walls.setOnClickListener { wallMode=true; refresh() }
         section.setOnClickListener { mode(view.plate,false,true) }
         prevLayer.setOnClickListener { slider.incrementProgressBy(-1) }
         nextLayer.setOnClickListener { slider.incrementProgressBy(1) }

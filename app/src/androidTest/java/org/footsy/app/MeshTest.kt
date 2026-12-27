@@ -10,6 +10,61 @@ import java.util.zip.ZipOutputStream
 
 // Device tests use the installed SDK's platform runner and never access a printer.
 class MeshTest : InstrumentationTestCase() {
+    private fun ringMesh(hole: Boolean = false, omitSide: Boolean = false): Mesh {
+        val source = RawMesh()
+        fun shell(start: Int, lo: Float, hi: Float) {
+            for (z in listOf(0f,20f)) {
+                source.vertex(lo,lo,z); source.vertex(hi,lo,z)
+                source.vertex(hi,hi,z); source.vertex(lo,hi,z)
+            }
+            for (i in 0..3) {
+                if (omitSide && i==3) continue
+                val a = start+i
+                val b = start+(i+1)%4
+                source.face(a,b,a+4,"481")
+                source.face(a+4,b,b+4,"4")
+            }
+        }
+        shell(0,0f,20f)
+        if (hole) shell(8,6f,14f)
+        return source.build(emptyList(),0f,0f,1,2,100)
+    }
+
+    fun testWallCentersAcrossAllCubeLayers() {
+        val topology = ringMesh().topology!!
+        val layout = Layout(layerHeight=.16f)
+        val plan = WallPlan(4,.42f,.42f,.42f,.1f)
+        val grid = SectionPlanes(layout,20f)
+        val lines = ByteBuffer.allocateDirect(32*80).order(ByteOrder.nativeOrder())
+        val loops = IntArray(1)
+        for (i in 0 until grid.count) {
+            val z = grid.center(i)
+            val offsets = plan.insets(layout,z,20f)!!
+            val n = topology.walls(z,offsets,lines,loops)
+            assertEquals(4,loops[0])
+            assertEquals(16,n)
+            for (j in 0 until n) {
+                val x = lines.getFloat(j*32)/64
+                val dist = minOf(x,20-x)
+                assertEquals(offsets[j/4],dist,.0001f)
+                assertEquals(if (j<4) -2f else -3f,lines.getFloat(j*32+12))
+            }
+        }
+    }
+
+    fun testWallHoleOpenEdgesAndBounds() {
+        val lines = ByteBuffer.allocateDirect(32*80).order(ByteOrder.nativeOrder())
+        val loops = IntArray(1)
+        val shape = ringMesh(hole=true).topology!!
+        val n = shape.walls(10f,floatArrayOf(.25f),lines,loops)
+        assertEquals(2,loops[0])
+        assertEquals(setOf(.25f,5.75f,14.25f,19.75f),(0 until n).map { lines.getFloat(it*32)/64 }.toSet())
+        assertEquals(-2,ringMesh(omitSide=true).topology!!.walls(10f,floatArrayOf(.25f),lines,loops))
+        assertEquals(-1,shape.walls(10f,floatArrayOf(.25f),ByteBuffer.allocateDirect(32),loops))
+        assertEquals(-1,shape.walls(10f,floatArrayOf(.25f,.15f),lines,loops))
+        assertEquals(0,shape.walls(30f,floatArrayOf(.25f),lines,loops))
+    }
+
     fun testOrcaSectionOfCube() {
         val cube = RawMesh()
         for (i in 0..7) cube.vertex((i and 1)*20f, (i shr 1 and 1)*20f,(i shr 2)*20f)

@@ -5,6 +5,7 @@ import android.content.Context
 import android.graphics.Color
 import android.opengl.GLES30.*
 import android.opengl.GLSurfaceView
+import android.view.GestureDetector
 import android.view.MotionEvent
 import android.view.ScaleGestureDetector
 import java.nio.ByteBuffer
@@ -63,6 +64,10 @@ void main(){
             mix(vec3(.12,.21,.245),vec3(.24,.36,.39),line),1.);
         return;
     }
+    if(slot < -1){
+        pixel = slot == -2 ? vec4(.39,.98,.85,1.) : vec4(1.,.68,.31,1.);
+        return;
+    }
     float light=1.;
     if(!section) {
         vec3 n = normalize(cross(dFdx(world),dFdy(world)));
@@ -79,16 +84,18 @@ void main(){
 
 internal data class Piece(val mesh: Mesh?,val dx: Float,val dy: Float,val tower: Bounds?)
 internal data class Frame(val parts: List<Piece>,val yaw: Float,val tilt: Float,val zoom: Float,val cut: Float,
-                          val plane: Float? = null,val panX: Float = 0f,val panY: Float = 0f)
+                          val plane: Float? = null,val panX: Float = 0f,val panY: Float = 0f,
+                          val walls: Boolean = false)
 
 internal class BedRenderer(val project: Project) : GLSurfaceView.Renderer {
     @Volatile var frame = Frame(emptyList(),0f,0f,1f,512f)
     private var program = 0
     private var simple = 0
     private val buffers = java.util.IdentityHashMap<Mesh,Int>()
-    private data class Lines(val buffer: Int, val count: Int)
+    private data class Lines(val buffer: Int, val count: Int, val loops: Int)
     private val sections = java.util.IdentityHashMap<Mesh,Lines>()
     private var lastPlane: Float? = null
+    private var lastWalls = false
     private val lineStorage by lazy { ByteBuffer.allocateDirect(4*1024*1024).order(ByteOrder.nativeOrder()) }
     var reportSection: ((Int) -> Unit)? = null
     private val boxVertices = ByteBuffer.allocateDirect(36*8).order(ByteOrder.nativeOrder())
@@ -180,25 +187,30 @@ internal class BedRenderer(val project: Project) : GLSurfaceView.Renderer {
     }
     private fun prepareSection(f: Frame, z: Float): Int {
         val meshes = f.parts.mapNotNull { it.mesh }
-        if (lastPlane != z || meshes.size != sections.size || meshes.any { !sections.containsKey(it) }) {
+        if (lastPlane != z || lastWalls != f.walls || meshes.size != sections.size || meshes.any { !sections.containsKey(it) }) {
             for (lines in sections.values) glDeleteBuffers(1,intArrayOf(lines.buffer),0)
             sections.clear()
             lastPlane = z
+            lastWalls = f.walls
             var total = 0
             for (mesh in meshes) {
-                val count = Geometry.section(mesh.data,z,lineStorage)
+                val stats = IntArray(1)
+                val count = if (f.walls) {
+                    val insets = project.layout.walls?.insets(project.layout,z,mesh.bounds.height) ?: return -3
+                    mesh.topology?.walls(z,insets,lineStorage,stats) ?: -1
+                } else Geometry.section(mesh.data,z,lineStorage)
                 if (count < 0 || total + count > 131072) {
                     lastPlane = null
-                    return -1
+                    return if (count < 0) count else -1
                 }
                 total += count
                 val id = buffer()
                 glBindBuffer(GL_ARRAY_BUFFER,id)
                 if (count > 0) glBufferData(GL_ARRAY_BUFFER,count*32,lineStorage,GL_DYNAMIC_DRAW)
-                sections[mesh] = Lines(id,count)
+                sections[mesh] = Lines(id,count,stats[0])
             }
         }
-        return sections.values.sumOf { it.count }
+        return sections.values.sumOf { if (f.walls) it.loops else it.count }
     }
     private fun drawSection(mesh: Mesh, piece: Piece) {
         val lines = sections.getValue(mesh)
@@ -221,10 +233,11 @@ internal class BedRenderer(val project: Project) : GLSurfaceView.Renderer {
         box(Bounds(0f,0f,256f,256f,-.2f),-1)
         if (f.plane != null) {
             val count = prepareSection(f,f.plane)
-            reportSection?.invoke(count)
+            if (frame === f) reportSection?.invoke(count)
             if (count < 0) return
             glUniform1i(uniform("section"),1)
-            val thickness = (min(w,h)*.005f).coerceIn(3f,9f)
+            val thickness = if (f.walls) (span*.10f).coerceIn(1.5f,6f)
+                else (min(w,h)*.005f).coerceIn(3f,9f)
             glUniform2f(uniform("pixelSize"),thickness/w,thickness/h)
             glEnableVertexAttribArray(1)
             glVertexAttribDivisor(0,1)
@@ -274,17 +287,30 @@ class PlateView(context: Context, project: Project, private val change: (String)
     private var zoom = .85f
     private var cut = 512f
     private var plane: Float? = null
+    private var walls = false
     private var panX = 0f
     private var panY = 0f
     fun onSectionResult(receive: (Int) -> Unit) {
-        renderer.reportSection = { count -> post { if (plane!=null) receive(count) } }
+        renderer.reportSection = { count ->
+            val requested = renderer.frame
+            post { if (plane!=null && renderer.frame === requested) receive(count) }
+        }
     }
-    fun sectionAt(z: Float) {
+    fun sectionAt(z: Float, previewWalls: Boolean) {
         if (plane == null) {
             moving = false
             yaw = 0f; tilt = 0f; zoom = 1f; cut = 512f
         }
+        if (previewWalls && !walls && zoom == 1f && panX == 0f && panY == 0f) {
+            val boxes = plate.objects.map { it.bounds }
+            val x0 = boxes.minOf { it.l }; val x1 = boxes.maxOf { it.r }
+            val y0 = boxes.minOf { it.b }; val y1 = boxes.maxOf { it.t }
+            zoom = (260f/max(x1-x0,y1-y0).coerceAtLeast(1f)).coerceIn(1f,16f)
+            panX = 128f-(x0+x1)/2f
+            panY = 128f-(y0+y1)/2f
+        }
         plane = z
+        walls = previewWalls
         redraw()
     }
     private var px = 0f
@@ -294,14 +320,38 @@ class PlateView(context: Context, project: Project, private val change: (String)
     var plate = project.plates.first()
         private set
     private var selected: Placement? = null
+    private val taps = GestureDetector(context,object: GestureDetector.SimpleOnGestureListener() {
+        override fun onDown(e: MotionEvent) = true
+        override fun onDoubleTap(e: MotionEvent): Boolean {
+            if (plane == null) return false
+            if (zoom >= 10f) {
+                zoom = 1f; panX = 0f; panY = 0f
+            } else {
+                val unit = 300f/(min(width,height).coerceAtLeast(1)*zoom)
+                panX = (panX - (e.x-width*.5f)*unit).coerceIn(-128f,128f)
+                panY = (panY + (e.y-height*.5f)*unit).coerceIn(-128f,128f)
+                zoom = 16f
+            }
+            redraw()
+            return true
+        }
+    })
     private val scale = ScaleGestureDetector(context,object: ScaleGestureDetector.SimpleOnScaleGestureListener() {
         override fun onScale(detector: ScaleGestureDetector): Boolean {
-            zoom = (zoom*detector.scaleFactor).coerceIn(.45f,4f)
+            val old = zoom
+            zoom = (zoom*detector.scaleFactor).coerceIn(.45f,if (plane==null) 4f else 32f)
+            if (plane != null) {
+                // Keep the detail under the pinch center in view at high magnification.
+                val scaleChange = 300f/min(width,height).coerceAtLeast(1)*(1f/zoom-1f/old)
+                panX = (panX + (detector.focusX-width*.5f)*scaleChange).coerceIn(-128f,128f)
+                panY = (panY - (detector.focusY-height*.5f)*scaleChange).coerceIn(-128f,128f)
+            }
             redraw()
             return true
         }
     })
     init {
+        scale.isQuickScaleEnabled = false
         setEGLContextClientVersion(3)
         setEGLConfigChooser(8,8,8,0,24,0)
         setRenderer(renderer)
@@ -309,7 +359,7 @@ class PlateView(context: Context, project: Project, private val change: (String)
         redraw()
     }
     fun switch(target: Plate, move: Boolean) {
-        plane = null; panX = 0f; panY = 0f
+        plane = null; walls = false; panX = 0f; panY = 0f
         plate = target
         moving = move
         selected = null
@@ -327,11 +377,12 @@ class PlateView(context: Context, project: Project, private val change: (String)
             if (obj.tower) listOf(Piece(null,0f,0f,obj.bounds))
             else obj.parts.map { Piece(it,obj.dx,obj.dy,null) }
         }
-        renderer.frame = Frame(pieces,yaw,tilt,zoom,cut,plane,panX,panY)
+        renderer.frame = Frame(pieces,yaw,tilt,zoom,cut,plane,panX,panY,walls)
         requestRender()
     }
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(event: MotionEvent): Boolean {
+        if (plane != null) taps.onTouchEvent(event)
         scale.onTouchEvent(event)
         val unit = 300f/(min(width,height)*zoom)
         if (event.pointerCount > 1) {
