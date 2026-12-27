@@ -55,7 +55,7 @@ void main(){
         light=.58+.42*abs(dot(n,normalize(vec3(-.4,-.6,1.))));
         edge*=.5;
     }
-    // Keep black filament visible on the dark bed.
+    // Keep black filament visible.
     vec3 lifted=mix(color,vec3(1.),.10*(1.-max(color.r,max(color.g,color.b))));
     pixel=vec4(lifted*light*(1.-.45*edge)*dim,1.);
 }
@@ -76,12 +76,15 @@ void main(){
 private const val BED_FRAGMENT = """#version 300 es
 precision highp float;
 in vec2 at;
+uniform vec3 bed;
+uniform vec3 grid;
+uniform vec3 mark;
 out vec4 pixel;
 void main(){
-    vec2 grid=abs(fract(at/16.+.5)-.5)*16./max(fwidth(at),vec2(.001));
+    vec2 cell=abs(fract(at/16.+.5)-.5)*16./max(fwidth(at),vec2(.001));
     vec2 edge=min(at,256.-at);
-    pixel=vec4(min(edge.x,edge.y)<1. ? vec3(.29,.70,.66) :
-        mix(vec3(.12,.21,.245),vec3(.20,.31,.34),1.-smoothstep(.25,1.,min(grid.x,grid.y))),1.);
+    pixel=vec4(min(edge.x,edge.y)<1. ? mix(grid,mark,.35) :
+        mix(bed,grid,1.-smoothstep(.25,1.,min(cell.x,cell.y))),1.);
 }
 """
 
@@ -89,7 +92,7 @@ void main(){
 internal data class LayerFrame(val layer: Int, val flat: Boolean, val roles: Boolean, val yaw: Float, val tilt: Float,
                                val zoom: Float, val x: Float, val y: Float, val z: Float)
 
-internal class LayerRenderer(private val toolColors: IntArray) : GLSurfaceView.Renderer {
+internal class LayerRenderer(private val toolColors: IntArray, private val look: Look = Look(true)) : GLSurfaceView.Renderer {
     @Volatile var frame = LayerFrame(0, false, false, 0f, 0f, 1f, 128f, 128f, 0f)
     @Volatile var paths: LayerPaths? = null
     @Volatile var shell: LayerPaths.Shell? = null
@@ -129,7 +132,7 @@ internal class LayerRenderer(private val toolColors: IntArray) : GLSurfaceView.R
         glGenBuffers(2, slots, 0)
         glEnable(GL_DEPTH_TEST)
         glDepthFunc(GL_LEQUAL)
-        glClearColor(.055f, .106f, .125f, 1f)
+        glClearColor(look.stage.part(0), look.stage.part(1), look.stage.part(2), 1f)
         for (i in 0..2) glVertexAttribDivisor(i, 1)
     }
 
@@ -172,6 +175,8 @@ internal class LayerRenderer(private val toolColors: IntArray) : GLSurfaceView.R
         val f = frame
         glClear(GL_COLOR_BUFFER_BIT or GL_DEPTH_BUFFER_BIT)
         camera(bed, f)
+        for ((name, color) in listOf("bed" to look.bed, "grid" to look.grid, "mark" to look.accent))
+            glUniform3f(glGetUniformLocation(bed, name), color.part(0), color.part(1), color.part(2))
         for (i in 0..2) glDisableVertexAttribArray(i)
         glDrawArrays(GL_TRIANGLE_STRIP, 0, 4)
         val paths = paths ?: return
@@ -212,7 +217,7 @@ internal class LayerRenderer(private val toolColors: IntArray) : GLSurfaceView.R
 /** Pan, pinch and orbit over the sliced paths. */
 @SuppressLint("ViewConstructor")
 internal class LayerView(context: Context, toolColors: IntArray) : GLSurfaceView(context) {
-    private val renderer = LayerRenderer(toolColors)
+    private val renderer = LayerRenderer(toolColors, Look.of(context))
     private var paths: LayerPaths? = null
     private var shell: LayerPaths.Shell? = null
     private var yaw = -.35f

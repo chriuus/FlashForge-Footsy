@@ -222,6 +222,40 @@ class SliceTest : InstrumentationTestCase() {
         }
     }
 
+    /** A shallow funnel needs supports. Orca makes them, and the brim, exactly when they are chosen. */
+    fun testBrimAndSupportsReachOrca() {
+        if (!SliceEngine.available(context)) return
+        withUri({ out ->
+            ZipOutputStream(out).use { zip ->
+                fun entry(path: String, value: String) { zip.putNextEntry(ZipEntry(path)); zip.write(value.toByteArray()); zip.closeEntry() }
+                fun ring(half: Int, z: Int) = listOf(-1 to -1, 1 to -1, 1 to 1, -1 to 1).joinToString("") { (x, y) ->
+                    "<vertex x=\"${128 + x * half}\" y=\"${128 + y * half}\" z=\"$z\"/>" }
+                entry("Metadata/project_settings.config", """{"filament_type":["PLA"],"filament_colour":["#112231"],"layer_height":"0.2"}""")
+                entry("3D/3dmodel.model", "<model><resources>" + cube(1, 0, 10, 10).replace(Regex("<vertices>.*</vertices>"),
+                    "<vertices>" + ring(5, 0) + ring(25, 6) + "</vertices>") + "</resources><build><item objectid=\"1\"/></build></model>")
+                entry("Metadata/model_settings.config", """<config><object id="1"><metadata key="extruder" value="1"/></object><plate>
+                    <metadata key="plater_id" value="1"/><model_instance><metadata key="object_id" value="1"/><metadata key="instance_id" value="0"/>
+                    <metadata key="identify_id" value="11"/></model_instance></plate></config>""")
+            }
+        }) { project, export ->
+            fun made(extras: Extras): Pair<Double, Float> {
+                instrumentation.runOnMainSync { export.extras = extras; begin(project, export, export.choice!!) }
+                val state = await()
+                assertTrue(state.toString(), state is SliceJobs.Done)
+                val paths = LayerPaths.open((state as SliceJobs.Done).paths!!)
+                val first = paths.records(0)
+                val left = (0 until paths.count(0)).minOf { (first.getShort(it * LayerPaths.RECORD).toInt() and 65535) / 256f }
+                return state.report.uses.sumOf { it.support } to left
+            }
+            val plain = made(Extras(Extras.Brim.NONE, Extras.Support.NONE))
+            assertEquals(0.0, plain.first, 0.0)
+            assertEquals(123f, plain.second, 1f)
+            assertEquals(113f, made(Extras(Extras.Brim.WIDE, Extras.Support.NONE)).second, 1.5f)
+            for (kind in listOf(Extras.Support.TREE, Extras.Support.PLATE, Extras.Support.NORMAL))
+                assertTrue(kind.name, made(Extras(Extras.Brim.NONE, kind)).first > .05)
+        }
+    }
+
     fun testMixedColorAlternatesWholeLayers() {
         if (!SliceEngine.available(context)) return
         withProject(3, 12) { project, export ->
@@ -313,20 +347,24 @@ class SliceTest : InstrumentationTestCase() {
             val screen = launchActivity(context.packageName, MainActivity::class.java, null)
             try {
                 lateinit var panel: SlicePanel
-                fun texts() = (0 until panel.childCount).mapNotNull { (panel.getChildAt(it) as? android.widget.TextView)?.text?.toString() }
+                fun views(v: android.view.View): List<android.view.View> = listOf(v) + ((v as? android.view.ViewGroup)?.let { g -> (0 until g.childCount).flatMap { views(g.getChildAt(it)) } } ?: emptyList())
+                lateinit var sheet: android.app.Dialog
+                fun texts() = views(sheet.window!!.decorView).filterIsInstance<android.widget.TextView>().map { it.text.toString() }
                 instrumentation.runOnMainSync { panel = SlicePanel(screen, project, export); screen.setContentView(panel) }
                 instrumentation.runOnMainSync {
+                    sheet = panel.details(done, SliceJobs.input!!)
                     assertTrue(texts().toString(), texts().any { it.startsWith("Safety check passed") })
-                    (0 until panel.childCount).map { panel.getChildAt(it) }.filterIsInstance<android.widget.Button>()
-                        .single { it.text == context.getString(R.string.save_slice) }.performClick()
+                    views(sheet.window!!.decorView).filterIsInstance<android.widget.Button>()
+                        .single { it.contentDescription == context.getString(R.string.save_slice) }.performClick()
                 }
                 val end = SystemClock.uptimeMillis() + 20000
                 while (done.saved == null && SystemClock.uptimeMillis() < end) SystemClock.sleep(50)
                 instrumentation.waitForIdleSync()
                 val name = requireNotNull(done.saved)
                 instrumentation.runOnMainSync {
-                    assertTrue(texts().toString(), texts().any { it.endsWith(name) })
-                    assertFalse(texts().contains(context.getString(R.string.save_slice)))
+                    sheet = panel.details(done, SliceJobs.input!!)
+                    assertTrue(texts().toString(), texts().any { name in it })
+                    assertFalse(texts().any { context.getString(R.string.save_slice) in it })
                 }
                 instrumentation.sendStatus(2, android.os.Bundle().apply { putString("stream", "\n" + texts().joinToString("\n") + "\n") })
                 assertEquals(1, context.contentResolver.delete(MediaStore.Downloads.EXTERNAL_CONTENT_URI,

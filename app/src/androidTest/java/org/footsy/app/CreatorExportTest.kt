@@ -41,6 +41,8 @@ class CreatorExportTest : InstrumentationTestCase() {
               </mesh></object></resources><build><item objectid="1"/></build></model>""")
             entry("Metadata/model_settings.config", """<config>
               <object id="1"><metadata key="extruder" value="4"/>
+              <metadata key="brim_type" value="no_brim"/><metadata key="enable_support" value="0"/>
+              <metadata key="wall_loops" value="4"/>
               <metadata key="post_process" value="UNTRUSTED"/></object>
               <plate><metadata key="plater_id" value="1"/><model_instance>
               <metadata key="object_id" value="1"/><metadata key="instance_id" value="0"/>
@@ -172,6 +174,7 @@ class CreatorExportTest : InstrumentationTestCase() {
             val (project, export) = CreatorExport.inspect(context,input)
             requireNotNull(export)
             assertEquals(listOf(2,3),export.slots.map { it.id })
+            export.extras = Extras(Extras.Brim.WIDE, Extras.Support.PLATE)
             val saved = export.save(context,project,routes(project,2 to 4, 3 to 1))
             try {
                 assertFalse(saved.location == input)
@@ -191,11 +194,18 @@ class CreatorExportTest : InstrumentationTestCase() {
                             for (entry in zip.entries()) {
                                 val text = zip.getInputStream(entry).bufferedReader().use { it.readText() }
                                 assertFalse(text.contains("UNTRUSTED"))
+                                // The choice also replaces what the file says for a single model.
+                                if (entry.name == "Metadata/model_settings.config") {
+                                    assertTrue(text.contains("wall_loops"))
+                                    assertFalse(text.contains("brim_type") || text.contains("enable_support"))
+                                }
                                 if (entry.name == "Metadata/project_settings.config") {
                                     val config = JsonParser.parseString(text).asJsonObject
                                     assertEquals(listOf("1","2","3","4","4"),config["filament_map"].asJsonArray.map { it.asString })
                                     assertEquals("1",config["support_filament"].asString)
                                     assertEquals("3",config["wall_loops"].asString)
+                                    assertEquals(listOf("outer_only","10","1","tree(auto)","1"),listOf("brim_type","brim_width",
+                                        "enable_support","support_type","support_on_build_plate_only").map { config[it].asString })
                                     assertEquals("",config["change_filament_gcode"].asString)
                                     assertEquals("220",config["nozzle_temperature"].asJsonArray[0].asString)
                                 }

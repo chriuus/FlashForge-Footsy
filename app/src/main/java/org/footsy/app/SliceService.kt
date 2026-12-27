@@ -17,8 +17,10 @@ internal class SliceEngine {
 
     companion object {
         private const val LIBRARY = "footsy_orca"
+        /** Lets a test show the slicing screens where the engine is missing. */
+        var pretend = false
         /** False in the public build and on other ABIs, where the library is not packaged. */
-        fun available(context: Context) = Build.VERSION.SDK_INT >= 29 && CreatorExport.available(context) &&
+        fun available(context: Context) = pretend || Build.VERSION.SDK_INT >= 29 && CreatorExport.available(context) &&
             (context.classLoader as? BaseDexClassLoader)?.findLibrary(LIBRARY) != null
         fun load() = SliceEngine().also { System.loadLibrary(LIBRARY) }
     }

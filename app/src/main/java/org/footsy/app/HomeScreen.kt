@@ -1,0 +1,180 @@
+package org.footsy.app
+
+import android.annotation.SuppressLint
+import android.content.Intent
+import android.graphics.BitmapFactory
+import android.net.Uri
+import android.text.format.DateUtils
+import android.view.Gravity
+import android.view.View
+import android.widget.FrameLayout
+import android.widget.ImageView
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import org.footsy.app.PrinterStatus.State
+import kotlin.math.roundToInt
+
+/** The printer, the way to open a model, and the models opened before. */
+@SuppressLint("ViewConstructor")
+internal class HomeScreen(private val host: MainActivity) : ScrollView(host) {
+    private val ui = host.ui
+    private val look = ui.look
+    private val printer = ui.card()
+    private val recent = ui.column()
+    private var shown: Any? = null
+
+    init {
+        setBackgroundColor(look.ground)
+        isFillViewport = true
+        clipToPadding = false
+        setOnApplyWindowInsetsListener { v, i ->
+            @Suppress("DEPRECATION")
+            v.setPadding(i.systemWindowInsetLeft, i.systemWindowInsetTop, i.systemWindowInsetRight, i.systemWindowInsetBottom)
+            i
+        }
+        val page = ui.column().apply { setPadding(ui.dp(20), ui.dp(16), ui.dp(20), ui.dp(24)) }
+        page.add(ui.row().apply {
+            addView(ImageView(host).apply {
+                setImageResource(R.drawable.footsy)
+                background = ui.shape(0, 14)
+                clipToOutline = true
+            }, ui.dp(44), ui.dp(44))
+            addView(ui.text("Footsy", 28, look.ink, 800).apply { setPadding(ui.dp(12), 0, 0, 0); letterSpacing = -.02f })
+        })
+        page.add(printer, 18)
+        page.add(ui.button(context.getString(R.string.open_file), Ui.Kind.MAIN, R.drawable.ic_open) { host.pick() }, 16)
+        page.add(ui.button("Find models on MakerWorld", Ui.Kind.QUIET, R.drawable.ic_web) {
+            runCatching { host.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://makerworld.com/"))) }
+        }.apply { background = ui.touch(ui.shape(look.surface, 18), 18) }, 10)
+        page.add(recent, 26)
+        addView(FrameLayout(host).apply { at(page, Gravity.CENTER_HORIZONTAL, minOf(resources.displayMetrics.widthPixels, ui.dp(600))) })
+        printer.setOnClickListener { if (host.mine.address == null) host.sheets.address {} else host.sheets.spools(null) { refreshPrinter() } }
+        refreshPrinter()
+        refreshRecent()
+    }
+
+    fun refreshPrinter() {
+        val mine = host.mine
+        val watch = host.watch
+        val status = watch.status
+        val key = listOf(mine.address, status, watch.problem, mine.spools, watch.left?.let(::duration), watch.picture)
+        if (key == shown) return
+        shown = key
+        printer.removeAllViews()
+        printer.background = ui.touch(ui.shape(look.surface, 24), 24)
+        if (mine.address == null) {
+            printer.add(ui.title("Connect your printer"))
+            printer.add(ui.text("Footsy matches models to the spools you have loaded, sends your prints and shows how they are going.", 15, look.soft), 4)
+            printer.add(ui.button("Connect") { host.sheets.address {} }, 14)
+            return
+        }
+        val (word, ink) = when (status?.state) {
+            null -> if (watch.problem == null) "Checking" to look.soft else "Offline" to look.soft
+            State.IDLE -> "Ready" to look.good
+            State.PRINTING -> "Printing" to look.accent
+            State.PAUSED -> "Paused" to look.warn
+            State.FINISHED -> "Finished" to look.good
+            State.CANCELED -> "Canceled" to look.soft
+            State.FAILED -> "Stopped with a problem" to look.warn
+            State.NOT_READY -> "Not ready" to look.warn
+        }
+        printer.add(ui.row().apply {
+            fill(ui.title("My printer"))
+            addView(ui.text(word, 15, ink, 700))
+        })
+        if (status?.active == true) printer.add(progress(status), 14)
+        else {
+            val file = status?.file.orEmpty()
+            val line = when (status?.state) {
+                null -> watch.problem
+                State.FINISHED -> "${name(file)} is done. Clear the bed before the next print."
+                State.CANCELED -> name(file).ifEmpty { null }
+                State.FAILED, State.NOT_READY -> status.message.ifEmpty { "Look at the printer’s screen." }
+                else -> null
+            }
+            line?.let { printer.add(ui.text(it, 15, look.soft), 4) }
+        }
+        printer.add(LinearLayout(host).apply {
+            for (tool in 1..4) {
+                val spool = mine.spools[tool]
+                addView(ui.column().apply {
+                    gravity = Gravity.CENTER_HORIZONTAL
+                    addView(SpoolView(ui, tool, if (spool == null) null else spool.hex ?: "#9A9FAA"), ui.dp(58), ui.dp(58))
+                    addView(ui.text(if (spool == null) "Empty" else spool.title.ifEmpty { "Loaded" }, 12, look.soft).apply {
+                        gravity = Gravity.CENTER_HORIZONTAL; maxLines = 2; setPadding(ui.dp(2), ui.dp(6), ui.dp(2), 0) })
+                    contentDescription = "Tool $tool, " + (spool?.let { it.title.ifEmpty { "loaded" } } ?: "empty")
+                }, LinearLayout.LayoutParams(0, -2, 1f))
+            }
+        }, 16)
+    }
+
+    private fun progress(s: PrinterStatus) = ui.column().apply {
+        val percent = (s.progress * 100).roundToInt()
+        addView(ui.row().apply {
+            host.watch.picture?.let { picture ->
+                addView(ImageView(host).apply {
+                    setImageBitmap(picture)
+                    setPadding(ui.dp(6), ui.dp(6), ui.dp(6), ui.dp(6))
+                    background = ui.shape(look.well, 18)
+                    contentDescription = "Picture of the print"
+                }, LinearLayout.LayoutParams(ui.dp(92), ui.dp(92)).apply { marginEnd = ui.dp(16) })
+            }
+            fill(ui.column().apply {
+                add(ui.text("$percent%", 40, look.ink, 800).apply { letterSpacing = -.03f; includeFontPadding = false })
+                host.watch.left?.let { add(ui.text("About ${duration(it)} left", 16, look.ink, 500)) }
+                add(ui.text(name(s.file), 14, look.soft).apply { maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END })
+            })
+        })
+        add(ui.bar().apply { progress = percent }, 10, ui.dp(10))
+        val heat = listOfNotNull(if (s.layer != null && s.layers != null) "Layer ${s.layer} of ${s.layers}" else null,
+            s.nozzles.filter { it.target > 0 }.maxByOrNull { it.now }?.let { "Nozzle ${it.now.roundToInt()}°" },
+            s.bed?.let { "Bed ${it.now.roundToInt()}°" })
+        if (heat.isNotEmpty()) add(ui.text(heat.joinToString("   ·   "), 14, look.soft), 8)
+    }
+
+    /** Footsy's own files are named by time, which says nothing to a person. */
+    private fun name(file: String) = if (Regex("Footsy-Plate-\\d+-[\\d-]+\\.gcode").matches(file)) "Your Footsy print"
+        else file.substringAfterLast('/').removeSuffix(".gcode").replace('_', ' ')
+
+    fun refreshRecent() {
+        recent.removeAllViews()
+        val items = host.recents.list()
+        if (items.isEmpty()) {
+            recent.add(ui.text("On MakerWorld, download the 3MF of a model. Then tap the download and choose Footsy.", 15, look.soft).apply { gravity = Gravity.CENTER_HORIZONTAL })
+            return
+        }
+        recent.add(ui.title("Recent models"))
+        val across = if (resources.configuration.screenWidthDp >= 560) 3 else 2
+        items.chunked(across).forEachIndexed { r, line ->
+            recent.add(LinearLayout(host).apply {
+                for (i in 0 until across) addView(line.getOrNull(i)?.let(::tile) ?: View(host),
+                    LinearLayout.LayoutParams(0, -2, 1f).apply { if (i > 0) marginStart = ui.dp(12) })
+            }, if (r == 0) 10 else 12)
+        }
+    }
+
+    private fun tile(item: Recents.Item) = ui.column().apply {
+        background = ui.touch(ui.shape(look.surface, 20), 20)
+        setPadding(ui.dp(10), ui.dp(10), ui.dp(10), ui.dp(14))
+        addView(ImageView(host).apply {
+            background = ui.shape(look.well, 14)
+            val pad = ui.dp(8)
+            setPadding(pad, pad, pad, pad)
+            val picture = if (item.picture.isFile) BitmapFactory.decodeFile(item.picture.path) else null
+            if (picture != null) setImageBitmap(picture) else {
+                setImageResource(R.drawable.ic_cube)
+                imageTintList = android.content.res.ColorStateList.valueOf(look.soft)
+            }
+        }, LinearLayout.LayoutParams(-1, ui.dp(132)))
+        add(ui.text(item.name, 15, look.ink, 600).apply { maxLines = 2; ellipsize = android.text.TextUtils.TruncateAt.END }, 10)
+        add(ui.text(if (System.currentTimeMillis() - item.opened < 60_000) "Just now" else
+            DateUtils.getRelativeTimeSpanString(item.opened, System.currentTimeMillis(), DateUtils.MINUTE_IN_MILLIS), 13, look.soft), 2)
+        setOnClickListener { host.open(item) }
+        setOnLongClickListener {
+            ui.list(item.name, null, listOf(
+                Ui.Item("Open", icon = R.drawable.ic_cube) { host.open(item) },
+                Ui.Item("Remove from this list", "Your downloaded file stays where it is.", icon = R.drawable.ic_close) { host.forget(item) }))
+            true
+        }
+    }
+}

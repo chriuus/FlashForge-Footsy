@@ -55,18 +55,20 @@ uniform float cutoff;
 uniform vec3 heights;
 uniform bool section;
 uniform bool off;
+uniform vec3 bed;
+uniform vec3 grid;
+uniform vec3 mark;
 out vec4 pixel;
 void main(){
     if(slot == -1){
-        vec2 grid=abs(fract(world.xy/16.+.5)-.5)*16./max(fwidth(world.xy),vec2(.001));
-        float line=1.-smoothstep(.25,1.,min(grid.x,grid.y));
+        vec2 cell=abs(fract(world.xy/16.+.5)-.5)*16./max(fwidth(world.xy),vec2(.001));
+        float line=1.-smoothstep(.25,1.,min(cell.x,cell.y));
         vec2 edge=min(world.xy,256.-world.xy);
-        pixel=vec4(min(edge.x,edge.y)<1.0 ? vec3(.29,.70,.66) :
-            mix(vec3(.12,.21,.245),vec3(.24,.36,.39),line),1.);
+        pixel=vec4(min(edge.x,edge.y)<1.0 ? mix(grid,mark,.35) : mix(bed,grid,line),1.);
         return;
     }
     if(slot < -1){
-        pixel = slot == -2 ? vec4(.39,.98,.85,1.) : vec4(1.,.68,.31,1.);
+        pixel = slot == -2 ? vec4(mark,1.) : vec4(1.,.68,.31,1.);
         return;
     }
     float light=1.;
@@ -95,7 +97,7 @@ internal data class Frame(val parts: List<Piece>,val yaw: Float,val tilt: Float,
                           val walls: Boolean = false)
 
 /** [bare] leaves out the bed and keeps the background clear. */
-internal class BedRenderer(val project: Project, private val bare: Boolean = false) : GLSurfaceView.Renderer {
+internal class BedRenderer(val project: Project, private val bare: Boolean = false, private val look: Look = Look(true)) : GLSurfaceView.Renderer {
     @Volatile var frame = Frame(emptyList(),0f,0f,1f,512f)
     /** Colors as they will print. Set from the UI thread. */
     @Volatile var rows = project.rows
@@ -136,7 +138,7 @@ internal class BedRenderer(val project: Project, private val bare: Boolean = fal
         check(status[0] != 0) { glGetProgramInfoLog(program) }
         glUseProgram(program)
         glEnable(GL_DEPTH_TEST)
-        if (bare) glClearColor(0f,0f,0f,0f) else glClearColor(.055f,.106f,.125f,1f)
+        if (bare) glClearColor(0f,0f,0f,0f) else glClearColor(look.stage.part(0),look.stage.part(1),look.stage.part(2),1f)
         buffers.clear()
         sections.clear()
         lastPlane = null
@@ -266,6 +268,8 @@ internal class BedRenderer(val project: Project, private val bare: Boolean = fal
         glUniform1i(uniform("section"),0)
         glUniform4f(uniform("rotation"),cos(f.yaw),sin(f.yaw),cos(f.tilt),sin(f.tilt))
         glUniform1f(uniform("cutoff"),f.cut)
+        for ((name, color) in listOf("bed" to look.bed,"grid" to look.grid,"mark" to look.accent))
+            glUniform3f(uniform(name),color.part(0),color.part(1),color.part(2))
         if (!bare) box(Bounds(0f,0f,256f,256f,-.2f),-1)
         if (f.plane != null) {
             val count = prepareSection(f,f.plane)
@@ -312,12 +316,15 @@ internal class BedRenderer(val project: Project, private val bare: Boolean = fal
     }
 }
 
+/** Red, green or blue of a color, from 0 to 1. */
+internal fun Int.part(i: Int) = (this shr (16-8*i) and 255)/255f
+
 internal fun orbitTilt(current: Float, dragY: Float, height: Int) =
     (current - dragY / height.coerceAtLeast(1) * 3f).coerceIn(0f, 1.54f)
 
 @SuppressLint("ViewConstructor")
 class PlateView(context: Context, project: Project, private val change: (String) -> Unit) : GLSurfaceView(context) {
-    private val renderer = BedRenderer(project)
+    private val renderer = BedRenderer(project,look = Look.of(context))
     fun whenReady(action: () -> Unit) {
         renderer.firstDraw = { post { action() } }
     }
@@ -447,11 +454,20 @@ class PlateView(context: Context, project: Project, private val change: (String)
         yaw = if (move) 0f else -.35f
         tilt = if (move) 0f else .65f
         zoom = if (move) 1f else .85f
+        if (!move) frameModels()
         redraw()
     }
-    fun clip(percent: Int) {
-        cut = if (percent == 100) 512f else plate.objects.maxOf { it.initial.height }*percent/100
-        redraw()
+    /** Start close to the models that print, not to the empty plate around them. */
+    private fun frameModels() {
+        val boxes = plate.printing.ifEmpty { plate.objects }.map { it.bounds }
+        val l = boxes.minOf { it.l }; val r = boxes.maxOf { it.r }
+        val b = boxes.minOf { it.b }; val t = boxes.maxOf { it.t }
+        val tall = boxes.maxOf { it.height }
+        zoom = (150f/(sqrt((r-l)*(r-l)+(t-b)*(t-b)+tall*tall)*.5f*1.45f).coerceAtLeast(1f)).coerceIn(.85f,4f)
+        // Aim at the middle of their height as well, for the angle at the start.
+        val up = tan(tilt)*tall*.5f
+        panX = 128f-(l+r)/2f - sin(yaw)*up
+        panY = 128f-(b+t)/2f - cos(yaw)*up
     }
     fun redraw() {
         val pieces = plate.visible.flatMap { obj ->

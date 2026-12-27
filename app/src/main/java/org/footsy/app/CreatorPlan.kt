@@ -22,7 +22,7 @@ internal class NothingToPrint(plate: Int) : IllegalArgumentException("Everything
 internal class CreatorPlan(val project: Project, used: Set<Int>, choice: ToolChoice? = null,
                            val selection: PlateSelection? = null,
                            /** Filament profile per tool. A tool without one prints with the generic profile. */
-                           val filaments: Map<Int, Filaments.Profile> = emptyMap()) {
+                           val filaments: Map<Int, Filaments.Profile> = emptyMap(), val extras: Extras = Extras()) {
     /** Every source color the selection needs. */
     val colors: List<ColorRow>
     /** One project row. [parts] are tool numbers with their share when the row is a mix. */
@@ -167,6 +167,7 @@ internal class CreatorPlan(val project: Project, used: Set<Int>, choice: ToolCho
             val safe = ProcessRules.value(key, value.asString, this)
             if (safe == null) notes.add("Target default for $key") else config.addProperty(key, safe)
         }
+        for ((key, value) in extras.settings) config.addProperty(key, value)
         if (choice.height == null && sourceHeight < ToolChoice.LOWEST)
             notes.add("Raised the layer height to ${ToolChoice.LOWEST} mm, the thinnest for this printer.")
         if (source["print_sequence"]?.asString == "by object") notes.add("Prints all models layer by layer, not one after another.")
@@ -262,15 +263,18 @@ internal class CreatorPlan(val project: Project, used: Set<Int>, choice: ToolCho
         val maxX = 256-width-sideX
         val maxY = 256-depth-sideY
         val models = Footprint(plate.printing)
-        fun clear(px: Double, py: Double) = px in sideX..maxX && py in sideY..maxY &&
-            models.clear(px-sideX-gap, py-sideY-gap, px+width+sideX+gap, py+depth+sideY+gap)
-        if (clear(x,y)) return x to y
-        val best = generateSequence(sideX) { it+2 }.takeWhile { it <= maxX }.flatMap { px ->
-            generateSequence(sideY) { it+2 }.takeWhile { it <= maxY }.map { py -> px to py }
-        }.filter { clear(it.first,it.second) }.minByOrNull { hypot(it.first-x,it.second-y) }
-        if (best == null) throw TowerSpace(plate.number)
-        notes.add("Moved tower on plate ${plate.number}")
-        return best
+        // Supports can stand a little outside the model, so keep away from them where the plate has room.
+        for (room in if (c["enable_support"]?.asString == "1") listOf(gap+6, gap) else listOf(gap)) {
+            fun clear(px: Double, py: Double) = px in sideX..maxX && py in sideY..maxY &&
+                models.clear(px-sideX-room, py-sideY-room, px+width+sideX+room, py+depth+sideY+room)
+            if (clear(x,y)) return x to y
+            val best = generateSequence(sideX) { it+2 }.takeWhile { it <= maxX }.flatMap { px ->
+                generateSequence(sideY) { it+2 }.takeWhile { it <= maxY }.map { py -> px to py }
+            }.filter { clear(it.first,it.second) }.minByOrNull { hypot(it.first-x,it.second-y) } ?: continue
+            notes.add("Moved tower on plate ${plate.number}")
+            return best
+        }
+        throw TowerSpace(plate.number)
     }
 
     private companion object { val WIDER = listOf(35.0, 45.0, 60.0) }

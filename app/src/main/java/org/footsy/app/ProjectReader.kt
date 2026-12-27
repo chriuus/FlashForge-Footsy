@@ -28,6 +28,14 @@ object ProjectReader {
         "filament_mixed_components", "filament_mixed_sublayer_ratios", "filament_mixed_gradient",
         "filament_mixed_gradient_range", "filament_mixed_gradient_curve", "filament_mixed_gradient_per_part")
 
+    private var cleaned = false
+    /** Removes working copies that a killed process left behind. Only the first call can, because nothing is open yet. */
+    @Synchronized internal fun clean(cache: File) {
+        if (cleaned) return
+        cleaned = true
+        cache.listFiles { file -> file.name.startsWith("footsy-") && file.name.endsWith(".tmp") }?.forEach { it.delete() }
+    }
+
     internal fun <T> withSnapshot(input: InputStream, cache: File, block: (File) -> T): T {
         val copy = File.createTempFile("footsy-", ".tmp", cache)
         try {

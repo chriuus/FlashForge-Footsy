@@ -72,6 +72,26 @@ internal class PrinterLink(address: String) {
         return parse(query(base, lanes))
     }
 
+    /** What the printer is doing right now. */
+    fun status(): PrinterStatus = progress(query(locate(), listOf("webhooks", "print_stats", "display_status", "virtual_sdcard",
+        "heater_bed", "extruder", "extruder1", "extruder2", "extruder3")))
+
+    /** The time estimate and picture of a file that the printer is working on. */
+    fun about(file: String): PrintFile {
+        val base = locate()
+        val data = result(base, METADATA + encode(file), 404) ?: return PrintFile(file, null, null)
+        val path = data["thumbnails"].list().map { it.fields() }.filter { (it["size"].number() ?: 0.0) in 1.0..LIMIT.toDouble() }
+            .maxByOrNull { it["width"].number() ?: 0.0 }?.get("relative_path").text()
+        val folder = file.substringBeforeLast('/', "")
+        val picture = path?.takeIf { p -> p.split('/').none { it.isEmpty() || it == ".." } }?.let { p ->
+            runCatching {
+                val link = open(base, FILES + (if (folder.isEmpty()) p else "$folder/$p").split('/').joinToString("/", transform = ::encode))
+                try { if (link.responseCode == 200) link.inputStream.use { it.limited() } else null } finally { link.disconnect() }
+            }.getOrNull()
+        }
+        return PrintFile(file, data["estimated_time"].number()?.takeIf { it > 0 }, picture)
+    }
+
     /** Refuses unless the printer says that it is ready and idle. Anything unknown counts as not ready. */
     fun requireIdle() {
         val status = query(locate(), listOf("webhooks", "print_stats", "idle_timeout"))
@@ -143,7 +163,7 @@ internal class PrinterLink(address: String) {
 
     /** Refuses when the uploaded file is gone or is not the same any more. */
     fun requireSame(sent: Sent) {
-        val now = result(locate(), METADATA + URLEncoder.encode(sent.name, "UTF-8").replace("+", "%20"), 404)
+        val now = result(locate(), METADATA + encode(sent.name), 404)
             ?: throw PrinterProblem("The file is no longer on the printer. Send it again.")
         if (now["size"].number()?.toLong() != sent.size || kotlin.math.abs((now["modified"].number() ?: 0.0) - sent.modified) > 1)
             throw PrinterProblem("The file on the printer has changed. Send it again.")
@@ -173,8 +193,9 @@ internal class PrinterLink(address: String) {
         } catch (e: PrinterProblem) { throw e } catch (_: IOException) { throw StartUnclear(UNCLEAR) } finally { link.disconnect() }
     }
 
-    private fun query(base: InetAddress, objects: List<String>) = result(base, QUERY + objects.joinToString("&") {
-        URLEncoder.encode(it, "UTF-8").replace("+", "%20") })["status"].fields()
+    private fun query(base: InetAddress, objects: List<String>) = result(base, QUERY + objects.joinToString("&", transform = ::encode))["status"].fields()
+
+    private fun encode(text: String) = URLEncoder.encode(text, "UTF-8").replace("+", "%20")
 
     /** Plain HTTP is only acceptable on a private network or VPN, so refuse every public address. */
     private fun locate(): InetAddress {
@@ -245,6 +266,7 @@ internal class PrinterLink(address: String) {
         private const val OBJECTS = "/printer/objects/list"
         private const val QUERY = "/printer/objects/query?"
         private const val METADATA = "/server/files/metadata?filename="
+        private const val FILES = "/server/files/gcodes/"
         private const val UPLOAD = "/server/files/upload"
         private const val START = "/printer/print/start"
         private const val LIMIT = 1 shl 20
@@ -257,6 +279,33 @@ internal class PrinterLink(address: String) {
             return a.isLoopbackAddress || a.isSiteLocalAddress || a.isLinkLocalAddress ||
                 (b.size == 4 && at(0) == 100 && at(1) in 64..127) || // Carrier range that private VPNs use.
                 (b.size == 16 && at(0) and 0xFE == 0xFC)
+        }
+
+        internal fun progress(status: JsonObject): PrinterStatus {
+            val hooks = status["webhooks"].fields()
+            val stats = status["print_stats"].fields()
+            val info = stats["info"].fields()
+            fun heat(name: String) = status[name].fields().let { h ->
+                val now = h["temperature"].number() ?: return@let null
+                PrinterStatus.Heat(now, h["target"].number() ?: 0.0)
+            }
+            val ready = hooks["state"].text() == "ready"
+            val state = if (!ready) PrinterStatus.State.NOT_READY else when (stats["state"].text()) {
+                "printing" -> PrinterStatus.State.PRINTING
+                "paused" -> PrinterStatus.State.PAUSED
+                "complete" -> PrinterStatus.State.FINISHED
+                "cancelled" -> PrinterStatus.State.CANCELED
+                "error" -> PrinterStatus.State.FAILED
+                "standby" -> PrinterStatus.State.IDLE
+                else -> PrinterStatus.State.NOT_READY
+            }
+            val done = status["display_status"].fields()["progress"].number()?.takeIf { it > 0 }
+                ?: status["virtual_sdcard"].fields()["progress"].number() ?: 0.0
+            return PrinterStatus(state, stats["filename"].text().orEmpty(), done.coerceIn(0.0, 1.0),
+                stats["print_duration"].number() ?: 0.0, info["current_layer"].number()?.toInt(), info["total_layer"].number()?.toInt()?.takeIf { it > 0 },
+                listOf("extruder", "extruder1", "extruder2", "extruder3").mapNotNull(::heat), heat("heater_bed"),
+                ((if (ready) stats["message"] else hooks["state_message"]).text().orEmpty()).lineSequence().firstOrNull().orEmpty()
+                    .filter { !it.isISOControl() }.take(200))
         }
 
         /** Tool numbers come from the lane map, because that decides which spool T0 to T3 print with. */

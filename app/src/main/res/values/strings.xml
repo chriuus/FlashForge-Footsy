@@ -1,17 +1,17 @@
 <resources>
-    <string name="app_name">FlashForge Footsy</string>
-    <string name="open_file">Open a 3MF file</string>
-    <string name="opening_project">Opening model and colors…</string>
-    <string name="converting_project">Converting a new Creator 5 project…</string>
+    <string name="app_name">Footsy</string>
+    <string name="open_file">Open a model</string>
+    <string name="opening_project">Opening your model</string>
+    <string name="converting_project">Making a Creator 5 copy</string>
     <string name="save_copy">Save Creator 5 copy</string>
     <string name="choose_tool">Tool %1$d  ▾</string>
-    <string name="preparing_preview">Drawing the plate…</string>
+    <string name="preparing_preview">Drawing the plate</string>
     <string name="section_hint">Drag to pan • pinch to zoom\nSlide or step to inspect a different height.</string>
     <string name="section_limit">This cross-section exceeds the preview limit. Choose another height.</string>
     <string name="section_empty">No visible mesh intersects this height.</string>
     <string name="section_height">Section %1$d of %2$d • Z %3$.3f mm</string>
     <string name="note_section">Surface intersections at nominal layer heights. No extrusion paths, supports or tower.</string>
-    <string name="wall_loops">Closed loops  %1$d  •  Double-tap for detail\nMint = outer wall   ·   Amber = inner walls</string>
+    <string name="wall_loops">Closed loops  %1$d  •  Double-tap for detail\nPink = outer wall   ·   Amber = inner walls</string>
     <string name="wall_open">This section has an open or ambiguous outline. Try a nearby height or the painted view.</string>
     <string name="wall_empty">No wall fits here. Check the painted outline or change height.</string>
     <string name="wall_settings">Wall settings outside preview limits. Use the painted view.</string>
@@ -26,15 +26,17 @@
     <string name="note_bin">Bin preview only. A fitted bucket and firmware setup are required. No print settings have changed.</string>
     <string name="select_plate">Change selection · %1$s</string>
     <string name="save_plate">Save plate %1$d copy</string>
-    <string name="slice_plate">Slice plate</string>
-    <string name="cancel_slice">Cancel slicing</string>
+    <string name="slice_plate">Slice</string>
+    <string name="cancel_slice">Cancel</string>
     <string name="save_slice">Save sliced file</string>
     <string name="send_printer">Send to printer</string>
     <string name="start_print">Start print</string>
+    <string name="slice_details">Details</string>
+    <string name="watch_print">Watch the progress</string>
     <string name="plate_picture">Picture of the models that will print</string>
     <string name="bed_clear">The bed is empty and the build plate is on</string>
     <string name="view_layers">View layers</string>
-    <string name="loading_layers">Loading sliced layers…</string>
+    <string name="loading_layers">Loading the layers</string>
     <string name="layers_title">Plate %1$d    ·    Sliced layers</string>
     <string name="layer_height">Layer %1$d of %2$d  ·  %3$.2f mm</string>
     <string name="layer_slider">Layer</string>
@@ -52,7 +54,7 @@
     <string name="layers_failed">Couldn’t open the layer preview. The slice itself is unchanged. Slice again to rebuild it.</string>
     <string name="look_printed">As printed</string>
     <string name="look_original">Original</string>
-    <string name="matching_colors">Matching colors for the models that print…</string>
+    <string name="matching_colors">Matching colors</string>
     <string name="print_on">Print</string>
     <string name="print_off">Don’t print</string>
     <string name="select_all">Select all</string>

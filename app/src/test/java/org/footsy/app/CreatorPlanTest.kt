@@ -49,6 +49,22 @@ class CreatorPlanTest {
         assertEquals(2,plan.physical.size)
     }
 
+    @Test fun brimAndSupportChoicesReplaceTheFile() {
+        val source = JsonParser.parseString("""{"enable_support":"1","support_type":"normal(auto)","support_style":"snug","brim_type":"auto_brim","brim_width":"3"}""").asJsonObject
+        fun made(extras: Extras) = CreatorPlan(Project(solids(1),false),setOf(1),extras = extras).configure(target,source,mutableSetOf()).let { c ->
+            listOf("enable_support","support_type","support_style","brim_type","brim_width").map { c[it].asString } }
+        assertEquals(listOf("1","normal(auto)","snug","auto_brim","3"),made(Extras()))
+        assertEquals(listOf("1","tree(auto)","default","outer_only","10"),made(Extras(Extras.Brim.WIDE,Extras.Support.TREE)))
+        assertEquals(listOf("0","no_brim"),made(Extras(Extras.Brim.NONE,Extras.Support.NONE)).let { listOf(it[0],it[3]) })
+        // Every value has to be one that Orca's checked list allows, and nothing else may be dropped from a model.
+        for (e in Extras.Brim.entries.map { Extras(it) } + Extras.Support.entries.map { Extras(support = it) }) {
+            val plan = CreatorPlan(Project(solids(1),false),setOf(1))
+            for ((key, value) in e.settings) { assertEquals(value,ProcessRules.value(key,value,plan)); assertTrue(e.replaces(key)) }
+            assertFalse(e.replaces("wall_loops"))
+        }
+        assertFalse(Extras().replaces("brim_type") || Extras().replaces("enable_support"))
+    }
+
     @Test fun routeSwapMovesRowsWithPaintAndRecipe() {
         val plan = CreatorPlan(ramp(),setOf(6,3,5),routes(2 to 4,3 to 2,4 to 3,5 to 1))
         val raw = JsonParser.parseString("""{"support_filament":"4","machine_start_gcode":"SOURCE",

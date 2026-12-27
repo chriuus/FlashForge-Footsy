@@ -41,7 +41,8 @@ internal object CreatorArchive {
         /** The same file with an edited layout. */
         fun on(edited: Project) = Index(edited,source,global,byObject,byPlate,plateCount)
 
-        fun plan(number: Int?, choice: ToolChoice? = null, filaments: Map<Int, Filaments.Profile> = emptyMap()): CreatorPlan {
+        fun plan(number: Int?, choice: ToolChoice? = null, filaments: Map<Int, Filaments.Profile> = emptyMap(),
+                 extras: Extras = Extras()): CreatorPlan {
             val scoped = if (number == null) project else
                 project.copy(plates = listOf(project.plates.single { it.number == number }))
             require(scoped.plates.isNotEmpty() && scoped.plates.all { p -> p.printing.all { it.bounds.onBed() } }) {
@@ -55,7 +56,7 @@ internal object CreatorArchive {
             used.addAll(global)
             for ((id, refs) in byObject) if (id in selection.instances) used.addAll(refs)
             for ((id, refs) in byPlate) if (number == null || id == number) used.addAll(refs)
-            return CreatorPlan(scoped, used, choice, selection, filaments)
+            return CreatorPlan(scoped, used, choice, selection, filaments, extras)
         }
     }
 
@@ -95,10 +96,11 @@ internal object CreatorArchive {
     }
 
     internal fun rebuild(input: File, project: Project, target: JsonObject, job: File,
-                         choice: ToolChoice? = null, plate: Int? = null, filaments: Map<Int, Filaments.Profile> = emptyMap()): Result = ZipFile(input).use { zip ->
+                         choice: ToolChoice? = null, plate: Int? = null, filaments: Map<Int, Filaments.Profile> = emptyMap(),
+                         extras: Extras = Extras()): Result = ZipFile(input).use { zip ->
         val index = index(zip, project)
         val source = index.source
-        val plan = index.plan(plate, choice, filaments)
+        val plan = index.plan(plate, choice, filaments, extras)
         val notes = sortedSetOf<String>()
         if (project.physical.size > plan.colors.size)
             notes.add("Removed ${project.physical.size-plan.colors.size} unused filament definition(s).")
@@ -328,7 +330,7 @@ internal object CreatorArchive {
                 "name" -> field(key,"Model")
                 "plater_name" -> field(key,"Plate $plate")
                 "locked" -> field(key,if (value == "true") "true" else "false")
-                in ProcessRules.keys -> {
+                in ProcessRules.keys -> if (!plan.extras.replaces(key)) {
                     val safe = ProcessRules.value(key,value,plan)
                     if (safe != null) field(key,safe) else notes.add("Target default for $key")
                 }

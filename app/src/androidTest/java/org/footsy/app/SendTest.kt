@@ -3,6 +3,7 @@ package org.footsy.app
 
 import android.content.ContentValues
 import android.content.Context
+import android.content.Intent
 import android.os.SystemClock
 import android.provider.MediaStore
 import android.test.InstrumentationTestCase
@@ -10,7 +11,6 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.Button
-import android.widget.ScrollView
 import android.widget.TextView
 import java.io.File
 import java.net.InetAddress
@@ -102,22 +102,28 @@ class SendTest : InstrumentationTestCase() {
         val server = ServerSocket(0, 5, InetAddress.getByName("127.0.0.1"))
         serve(server)
         prefs.edit().clear().putString("printer", "127.0.0.1:${server.localPort}").putString("loaded", "1=#112231,PLA 2=#112232,PLA").commit()
-        val screen = launchActivity(context.packageName, MainActivity::class.java, null)
+        SliceEngine.pretend = true
+        instrumentation.runOnMainSync { SliceJobs.clear(context) }
+        val screen = instrumentation.startActivitySync(Intent(Intent.ACTION_VIEW).setDataAndType(uri, "model/3mf")
+            .setClass(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as MainActivity
+        fun <T> field(name: String): T? = MainActivity::class.java.getDeclaredField(name).apply { isAccessible = true }.get(screen) as T?
         try {
-            val (project, made) = CreatorExport.inspect(context, uri)
+            wait("open") { field<ModelScreen>("model") != null }
+            val (project, made, item) = field<MainActivity.Session>("session")!!
             val export = made!!
-            lateinit var panel: SlicePanel
             lateinit var done: SliceJobs.Done
             fun set(field: String, value: Any) = SliceJobs::class.java.getDeclaredField(field).apply { isAccessible = true }.set(SliceJobs, value)
+            // Real sliced layers from an earlier test, when they are staged.
+            val paths = File(context.cacheDir, "layers-benchmark.paths").takeIf { it.isFile }
             fun fresh() = instrumentation.runOnMainSync {
                 done = SliceJobs.Done(SliceReport(2220.0, 30, 91, setOf(0, 1), 4, listOf(SliceReport.Use(1, 2.9, 0.0, 0.0), SliceReport.Use(2, 3.6, 0.0, 0.0)),
-                    1, emptyList(), false, false), gcode, null, GcodeCheck.Result(emptyList(), sha, 1, 6.0, 300.0),
+                    1, emptyList(), false, false), gcode, paths, GcodeCheck.Result(emptyList(), sha, 1, 6.0, 300.0),
                     PlatePicture.fit(PlatePicture.draw(project, project.plates[0], project.rows.mapIndexed { i, r -> r.copy(hex = listOf("#FFEB3B", "#E91E63")[i]) }), 480, 480))
                 set("input", SliceJobs.Input(export, project, export.selected.plate, 1, export.choice!!))
                 set("state", done)
-                panel = SlicePanel(screen, project, export)
-                screen.setContentView(ScrollView(screen).apply { setPadding(40, 200, 40, 100); setBackgroundColor(0xFF0E1B20.toInt()); addView(panel) })
+                SliceJobs.changed()
             }
+            val panel = screen.window.decorView
             fun button(id: Int) = views(panel).filterIsInstance<Button>().singleOrNull { it.text == context.getString(id) }
             fun tap(id: Int) = instrumentation.runOnMainSync { button(id)!!.performClick() }
             fun shows(text: String) = views(panel).filterIsInstance<TextView>().any { text in it.text }
@@ -166,12 +172,23 @@ class SendTest : InstrumentationTestCase() {
             assertEquals(2, starts())
             assertNull(button(R.string.start_print)); assertNull(button(R.string.send_printer))
             shot("6")
+            if (paths != null) {
+                instrumentation.runOnMainSync { screen.showLayers() }
+                SystemClock.sleep(1500); shot("8")
+                instrumentation.runOnMainSync { field<LayerScreen>("layers")!!.view.run { layer = 20; flat = true } }
+                shot("9")
+            }
+            instrumentation.runOnMainSync { screen.goHome() }
+            shot("7")
+            instrumentation.runOnMainSync { screen.forget(item) }
+            wait("forgotten") { field<ModelScreen>("model") == null && screen.recents.list().none { it.id == item.id } }
         } finally {
             server.close()
+            SliceEngine.pretend = false
             instrumentation.runOnMainSync { screen.finish(); SliceJobs.clear(context) }
             gcode.delete()
             context.contentResolver.delete(uri, null, null)
-            prefs.edit().clear().apply { before.forEach { (k, v) -> putString(k, v as String) } }.commit()
+            prefs.edit().clear().apply { before.forEach { (k, v) -> if (v is Boolean) putBoolean(k, v) else putString(k, v as String) } }.commit()
         }
     }
 }

@@ -16,6 +16,15 @@ internal class CreatorExport private constructor(
 ) {
     var options = options
         private set
+    /** Brim and supports for every plate of this model. */
+    var extras = Extras()
+    /** What the file itself asks for, to explain "As in the file". */
+    val fileSupports get() = index?.source?.get("enable_support")?.takeIf { it.isJsonPrimitive }?.asString == "1"
+    val fileBrim get() = when (index?.source?.get("brim_type")?.takeIf { it.isJsonPrimitive }?.asString) {
+        null, "no_brim" -> "none"
+        "auto_brim" -> "automatic"
+        else -> "on"
+    }
     /** Plates where a model was turned on or off, so their colors have to be matched again. */
     val stale = sortedSetOf<Int>()
     /** Choices made by hand for a set of colors, so undo brings them back. */
@@ -164,20 +173,20 @@ internal class CreatorExport private constructor(
 
     /** Build a sanitized copy in private storage. Saving and slicing share this one path. */
     internal fun convert(context: Context, project: Project, choice: ToolChoice, plate: Int?,
-                         directory: File, profiles: Map<Int, Filaments.Profile> = emptyMap()): CreatorArchive.Result {
+                         directory: File, profiles: Map<Int, Filaments.Profile> = emptyMap(), extras: Extras = this.extras): CreatorArchive.Result {
         val sha = MessageDigest.getInstance("SHA-256")
         return requireNotNull(context.contentResolver.openInputStream(uri)).use { stream ->
             ProjectReader.withSnapshot(DigestInputStream(stream, sha), directory) { input ->
                 require(sha.digest().contentEquals(digest)) { "The original file changed. Open it again." }
-                CreatorArchive.rebuild(input,project,target(context),directory,choice,plate,profiles)
+                CreatorArchive.rebuild(input,project,target(context),directory,choice,plate,profiles,extras)
             }
         }
     }
 
     fun save(context: Context, project: Project, choice: ToolChoice, plate: Int? = selected.plate,
-             profiles: Map<Int, Filaments.Profile> = emptyMap()): Saved {
+             profiles: Map<Int, Filaments.Profile> = emptyMap(), extras: Extras = this.extras): Saved {
         Downloads.require()
-        val result = convert(context, project, choice, plate, context.cacheDir, profiles)
+        val result = convert(context, project, choice, plate, context.cacheDir, profiles, extras)
         try {
             val name = "Creator5-" + (plate?.let { "Plate-$it-" } ?: "") + System.currentTimeMillis() + ".3mf"
             val output = Downloads.save(context, name, "model/3mf") { out ->

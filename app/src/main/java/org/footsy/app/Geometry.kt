@@ -159,6 +159,8 @@ class Placement(val parts: List<Mesh>, val initial: Bounds, val tower: Boolean =
         dx = if (initial.r-initial.l <= 256) (dx+x).coerceIn(-initial.l,256-initial.r) else dx
         dy = if (initial.t-initial.b <= 256) (dy+y).coerceIn(-initial.b,256-initial.t) else dy
     }
+    /** Not the way the file has it any more. */
+    val changed get() = dx != 0f || dy != 0f || on != printed
     internal fun reset() { dx = 0f; dy = 0f; on = printed }
     internal fun copy() = Placement(parts,initial,tower,source,printed).also { it.dx = dx; it.dy = dy; it.on = on }
 }
@@ -180,11 +182,13 @@ class Plate(val number: Int, val objects: List<Placement>, private val estimate:
         project.rows[id-1].recipe?.ids ?: listOf(id)
     }.toSortedSet()
     fun warning(): String? {
-        val items = visible.filter { it.on }.map { it.bounds }
+        val items = visible.filter { it.on }
         if (objects.none { it.on }) return "Everything on this plate is turned off"
-        if (items.any { !it.onBed() }) return "Outside the 256 mm build volume"
-        if (items.indices.any { i -> (0 until i).any { items[it].overlaps(items[i]) } })
-            return "Bounding boxes overlap • check spacing"
+        if (items.any { !it.bounds.onBed() }) return "Something is outside the printable area"
+        // Boxes can overlap where the models do not. The author's own spacing is trusted until something moves, and a copy finds a free place for the tower.
+        fun moved(p: Placement) = p.changed
+        if (items.indices.any { i -> (0 until i).any { (moved(items[it]) || moved(items[i])) && items[it].bounds.overlaps(items[i].bounds) } })
+            return "Models may be too close together"
         return null
     }
 

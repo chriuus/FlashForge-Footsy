@@ -1,19 +1,19 @@
 package org.footsy.app
 
-import android.app.AlertDialog
-import android.graphics.Color
-import android.view.Gravity
+import android.app.Dialog
+import android.content.res.ColorStateList
 import android.view.View
-import android.widget.Button
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import kotlin.concurrent.thread
 
-/** Slice, progress, cancel and the measured result for the current plate and tool choices. */
+/** The way from the open plate to the print: slice, look, send, start. Only the next step is a big button. */
 internal class SlicePanel(private val host: MainActivity, private val project: Project,
                           private val export: CreatorExport) : LinearLayout(host) {
-    private val amber = Color.parseColor("#FFCE89")
-    private val option = export.selected
+    private val ui = host.ui
+    private val look = ui.look
+    private val option get() = export.selected
     private var shown: SliceJobs.State? = null
     private var bar: ProgressBar? = null
     private var line: android.widget.TextView? = null
@@ -35,7 +35,7 @@ internal class SlicePanel(private val host: MainActivity, private val project: P
 
     private fun current(input: SliceJobs.Input?) = input != null && input.export === export &&
         input.plate == option.plate && input.choice == option.choice && input.fits(project) &&
-        input.filaments == host.profiles(export)
+        input.filaments == host.mine.profiles(export) && input.extras == export.extras
 
     fun refresh() {
         val state = SliceJobs.state
@@ -56,41 +56,51 @@ internal class SlicePanel(private val host: MainActivity, private val project: P
         keepScreenOn = state is SliceJobs.Working || sending != null
         host.slicing(state is SliceJobs.Working)
         if (state is SliceJobs.Working) {
-            with(host) { label("Slicing plate ${SliceJobs.input!!.number}", 18, Color.WHITE, true) }
-            bar = ProgressBar(context, null, android.R.attr.progressBarStyleHorizontal).also {
-                it.max = 100
-                it.progressTintList = android.content.res.ColorStateList.valueOf(host.mint)
-                addView(it, LayoutParams(-1, host.dp(24)))
-            }
-            line = with(host) { label("", 14) }
-            line?.accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
-            with(host) { label("Keep Footsy open. Slicing pauses when you leave the app.", 13) }
-            action(R.string.cancel_slice, false) { SliceJobs.cancel() }
+            waiting(if (project.plates.size > 1) "Slicing plate ${SliceJobs.input!!.number}" else "Slicing")
+            add(ui.text("Keep Footsy open. Slicing pauses when you leave the app.", 13, look.soft), 6)
+            add(ui.button(context.getString(R.string.cancel_slice)) { SliceJobs.cancel() }, 10)
             progress(state)
             return
         }
         if (mine) when (state) {
             is SliceJobs.Done -> {
-                report(state.report, SliceJobs.input!!, state.check)
-                if (state.paths != null) action(R.string.view_layers, true) { host.showLayers() }
-                if (state.printable) {
-                    send(state, SliceJobs.input!!)
-                    save(state, SliceJobs.input!!.number)
-                }
+                summary(state, SliceJobs.input!!)
+                if (state.printable) send(state, SliceJobs.input!!)
+                return
             }
-            is SliceJobs.Failed -> with(host) { label("Couldn’t slice this plate. " + state.message, 14, amber) }
-            SliceJobs.Canceled -> with(host) { label("Slicing canceled. Nothing was saved.", 14) }
+            is SliceJobs.Failed -> add(ui.note("Couldn’t slice this plate. " + state.message, false))
+            SliceJobs.Canceled -> add(ui.text("Slicing canceled.", 14, look.soft))
             else -> Unit
         } else if (state is SliceJobs.Done && SliceJobs.input?.export === export)
-            with(host) { label("The plate, layout, tools or filaments changed since the last slice. Slice again to update it.", 14, amber) }
-        action(R.string.slice_plate, !(mine && state is SliceJobs.Done && state.paths != null)) {
-            if (option.plate == null && project.plates.size > 1)
-                AlertDialog.Builder(context).setTitle("Slice which plate?")
-                    .setItems(project.plates.map { "Plate ${it.number}" }.toTypedArray()) { _, i ->
-                        start(project.plates[i].number)
-                    }.show()
-            else start(option.plate ?: project.plates.single().number)
-        }
+            add(ui.text("Something changed since the last slice, so slice again.", 14, look.soft))
+        if (option.choice == null || export.stale.isNotEmpty()) return
+        add(ui.button(context.getString(R.string.slice_plate), Ui.Kind.MAIN) { slice() }, if (childCount > 0) 10 else 0)
+    }
+
+    private fun slice() {
+        if (option.plate == null && project.plates.size > 1)
+            ui.list("Slice which plate?", null, project.plates.map { Ui.Item("Plate ${it.number}") { start(it.number) } })
+        else start(option.plate ?: project.plates.single().number)
+    }
+
+    private fun waiting(title: String) {
+        add(ui.title(title))
+        bar = ui.bar().also { add(it, 8, ui.dp(10)) }
+        line = ui.text("", 14, look.soft).also { it.accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE; add(it, 6) }
+    }
+
+    /** Time and filament at a glance. Everything else is one tap away. */
+    private fun summary(done: SliceJobs.Done, input: SliceJobs.Input) {
+        add(ui.row().apply {
+            fill(ui.column().apply {
+                addView(ui.text(done.report.time, 26, look.ink, 800).apply { letterSpacing = -.02f; includeFontPadding = false })
+                addView(ui.text("%.1f g of filament".format(done.report.grams), 14, look.soft))
+            })
+            if (done.paths != null) addView(ui.round(R.drawable.ic_layers, context.getString(R.string.view_layers), under = look.well) { host.showLayers() })
+            addView(ui.button(context.getString(R.string.slice_details)) { details(done, input) }, LayoutParams(-2, -2).apply { marginStart = ui.dp(8) })
+        })
+        val news = if (!done.printable) "Don’t print this slice. It did not pass the safety check." else done.report.warnings.firstOrNull()
+        news?.let { text -> add(ui.note(text, false).apply { isClickable = true; setOnClickListener { details(done, input) } }, 10) }
     }
 
     private fun name(number: Int) = "Footsy-Plate-$number-" +
@@ -98,7 +108,7 @@ internal class SlicePanel(private val host: MainActivity, private val project: P
 
     private fun uploading(percent: Int) {
         bar?.progress = percent
-        val text = if (percent < 100) "Sending to your printer  ·  $percent%" else "Your printer is checking the file"
+        val text = if (percent < 100) "$percent%" else "Your printer is checking the file"
         if (line?.text?.toString() != text) line?.text = text
     }
 
@@ -107,20 +117,19 @@ internal class SlicePanel(private val host: MainActivity, private val project: P
         val sent = done.sent
         val begun = done.begun
         when {
-            begun != null -> with(host) { label(begun, 15, if (sent != null && begun == STARTED) mint else amber, true) }
+            begun != null -> {
+                add(ui.note(begun, sent != null && begun == STARTED), 10)
+                add(ui.button(context.getString(R.string.watch_print), icon = R.drawable.ic_printer) { host.goHome() }, 10)
+            }
             done.sending != null -> {
-                bar = ProgressBar(context, null, android.R.attr.progressBarStyleHorizontal).also {
-                    it.max = 100
-                    it.progressTintList = android.content.res.ColorStateList.valueOf(host.mint)
-                    addView(it, LayoutParams(-1, host.dp(24)))
-                }
-                line = with(host) { label("", 14) }
+                add(View(context), 6, 1)
+                waiting("Sending to your printer")
                 uploading(done.sending!!)
             }
-            sent == null -> action(R.string.send_printer, true) { host.printer { address -> upload(address, done, input.number) } }
+            sent == null -> add(ui.button(context.getString(R.string.send_printer), Ui.Kind.MAIN) { host.printer { address -> upload(address, done, input.number) } }, 12)
             else -> {
-                with(host) { label("On your printer, not started\n${sent.name}", 14, mint) }
-                action(R.string.start_print, true) { host.printer { address -> review(address, done, sent, input) } }
+                add(ui.text("On your printer, not started", 14, look.good, 600), 10)
+                add(ui.button(context.getString(R.string.start_print), Ui.Kind.MAIN) { host.printer { address -> review(address, done, sent, input) } }, 8)
             }
         }
     }
@@ -146,13 +155,13 @@ internal class SlicePanel(private val host: MainActivity, private val project: P
     private fun review(address: String, done: SliceJobs.Done, sent: Sent, input: SliceJobs.Input) {
         if (done.asking || done.begun != null) return
         done.asking = true
-        val wait = AlertDialog.Builder(context).setMessage("Checking your printer…").setCancelable(false).show()
+        val wait = ui.wait("Checking your printer")
         SliceJobs.withPrinter(address, { it.requireIdle(); it.requireSame(sent); it.spools() }) { result ->
             done.asking = false
             if (!isAttachedToWindow) return@withPrinter
             wait.dismiss()
             result.onSuccess { read ->
-                val spools = host.remember(read)
+                val spools = host.mine.remember(read)
                 val wrong = PrintStart.problems(input, spools)
                 if (wrong.isEmpty()) confirm(address, done, sent, input, read, spools)
                 else problem("Not ready to print", PrinterProblem(wrong.joinToString("\n")))
@@ -162,28 +171,40 @@ internal class SlicePanel(private val host: MainActivity, private val project: P
     }
 
     private fun confirm(address: String, done: SliceJobs.Done, sent: Sent, input: SliceJobs.Input, read: Map<Int, Spool>, spools: Map<Int, Spool>) {
-        val clear = android.widget.CheckBox(context).apply { setText(R.string.bed_clear); textSize = 16f }
-        val text = "${done.report.time}  ·  %.1f g\n\n".format(done.report.grams) +
-            PrintStart.lines(input.choice.used, input.choice.spools, spools).joinToString("\n") +
-            "\n\nThe printer heats up and moves as soon as you tap Start print. Stay with it, ready to stop it."
-        val body = LinearLayout(context).apply {
-            orientation = VERTICAL
-            setPadding(host.dp(24), host.dp(12), host.dp(24), 0)
-            done.picture?.let { picture -> addView(android.widget.ImageView(context).apply {
-                setImageBitmap(picture)
-                scaleType = android.widget.ImageView.ScaleType.FIT_CENTER
-                contentDescription = context.getString(R.string.plate_picture)
-            }, LayoutParams(-1, host.dp(190)).apply { bottomMargin = host.dp(12) }) }
-            addView(android.widget.TextView(context).apply { setText(text); textSize = 16f; setTextColor(Color.WHITE) })
-            addView(clear, LayoutParams(-1, -2).apply { topMargin = host.dp(12) })
+        ui.sheet("Start this print?") { close ->
+            add(ui.row().apply {
+                done.picture?.let { picture -> addView(ImageView(context).apply {
+                    setImageBitmap(picture)
+                    scaleType = ImageView.ScaleType.FIT_CENTER
+                    background = ui.shape(look.well, 20)
+                    setPadding(ui.dp(8), ui.dp(8), ui.dp(8), ui.dp(8))
+                    contentDescription = context.getString(R.string.plate_picture)
+                }, LayoutParams(ui.dp(132), ui.dp(132)).apply { marginEnd = ui.dp(16) }) }
+                fill(ui.column().apply {
+                    addView(ui.text(done.report.time, 24, look.ink, 800))
+                    addView(ui.text("%.1f g of filament".format(done.report.grams), 15, look.soft))
+                })
+            })
+            val lines = PrintStart.lines(input.choice.used, input.choice.spools, spools)
+            input.choice.used.sorted().zip(lines).forEachIndexed { i, (tool, text) -> add(ui.row().apply {
+                addView(ui.dot(spools[tool]?.hex))
+                fill(ui.text(text, 15), 12)
+            }, if (i == 0) 16 else 8) }
+            val start = ui.button(context.getString(R.string.start_print), Ui.Kind.MAIN) { close(); begin(address, done, sent, read) }
+            ui.enable(start, false)
+            add(android.widget.CheckBox(context).apply {
+                setText(R.string.bed_clear)
+                textSize = 16f
+                setTextColor(look.ink)
+                buttonTintList = ColorStateList.valueOf(look.accent)
+                minHeight = ui.dp(52)
+                setPadding(ui.dp(8), 0, 0, 0)
+                setOnCheckedChangeListener { _, on -> ui.enable(start, on) }
+            }, 14)
+            add(ui.text("The printer heats up and moves as soon as you tap Start print. Stay with it, ready to stop it.", 14, look.soft), 4)
+            add(start, 14)
+            add(ui.button("Not now", Ui.Kind.PLAIN) { close() }, 4)
         }
-        val dialog = AlertDialog.Builder(context).setTitle("Start this print?")
-            .setView(android.widget.ScrollView(context).apply { addView(body) })
-            .setNegativeButton("Not now", null)
-            .setPositiveButton(R.string.start_print) { _, _ -> begin(address, done, sent, read) }.show()
-        val start = dialog.getButton(AlertDialog.BUTTON_POSITIVE)
-        start.isEnabled = false
-        clear.setOnCheckedChangeListener { _, on -> start.isEnabled = on }
     }
 
     private fun begin(address: String, done: SliceJobs.Done, sent: Sent, read: Map<Int, Spool>) {
@@ -207,39 +228,29 @@ internal class SlicePanel(private val host: MainActivity, private val project: P
 
     private fun problem(title: String, why: Throwable) {
         if (!isAttachedToWindow) return
-        AlertDialog.Builder(context).setTitle(title)
-            .setMessage(if (why is PrinterProblem) why.message else "Something went wrong on this phone. Slice again, then try again.")
-            .setPositiveButton("OK", null).show()
+        ui.tell(title, if (why is PrinterProblem) why.message.orEmpty() else "Something went wrong on this phone. Slice again, then try again.")
     }
 
     private companion object {
         const val STARTED = "Print started. Stay with it, ready to stop it on the printer or its web page."
     }
 
-    private fun save(done: SliceJobs.Done, number: Int) {
-        if (done.saved == null) action(R.string.save_slice, false) {
-            val app = context.applicationContext
-            val name = name(number)
-            it.isEnabled = false
-            thread(name = "slice-save") {
-                val result = runCatching { Downloads.save(app, name, done.gcode, done.check) }
-                post {
-                    if (result.isSuccess) { done.saved = name; refresh() }
-                    else {
-                        it.isEnabled = true
-                        AlertDialog.Builder(context).setTitle("Couldn’t save the sliced file")
-                            .setMessage("Check the free storage, then try again or slice again.").setPositiveButton("OK", null).show()
-                    }
-                }
+    private fun save(done: SliceJobs.Done, number: Int, close: () -> Unit) {
+        val app = context.applicationContext
+        val name = name(number)
+        thread(name = "slice-save") {
+            val result = runCatching { Downloads.save(app, name, done.gcode, done.check) }
+            post {
+                close()
+                if (result.isSuccess) { done.saved = name; ui.tell("Sliced file saved", "Downloads/Footsy/$name") }
+                else ui.tell("Couldn’t save the sliced file", "Check the free storage, then try again or slice again.")
             }
-        } else with(host) {
-            label("Saved in Downloads/Footsy\n${done.saved}", 14, mint)
         }
     }
 
     private fun start(number: Int) {
         if (!SliceJobs.working)
-            SliceJobs.start(context, SliceJobs.Input(export, project, option.plate, number, option.choice!!, host.profiles(export)))
+            SliceJobs.start(context, SliceJobs.Input(export, project, option.plate, number, option.choice!!, host.mine.profiles(export)))
     }
 
     private fun progress(state: SliceJobs.Working) {
@@ -249,44 +260,35 @@ internal class SlicePanel(private val host: MainActivity, private val project: P
         if (line?.text?.toString() != text) line?.text = text
     }
 
-    private fun action(title: Int, primary: Boolean, run: (Button) -> Unit) {
-        addView(Button(context).apply {
-            setText(title)
-            isAllCaps = false
-            background = host.shape(if (primary) host.mint else Color.parseColor("#20373F"), 14)
-            setTextColor(if (primary) Color.parseColor("#102329") else Color.WHITE)
-            setOnClickListener { run(this) }
-        }, LayoutParams(-1, host.dp(52)).apply { setMargins(0, host.dp(8), 0, host.dp(8)) })
-    }
-
-    private fun report(r: SliceReport, input: SliceJobs.Input, check: GcodeCheck.Result) = with(host) {
-        label("Sliced plate ${input.number}", 18, Color.WHITE, true)
-        label("${r.time}  ·  ${r.layers} layers  ·  %.1f g".format(r.grams), 17, mint, true)
-        for (use in r.uses) addView(LinearLayout(context).apply {
-            gravity = Gravity.CENTER_VERTICAL
-            addView(View(context).apply {
-                background = shape(Color.parseColor(input.choice.spools[use.row]?.take(7) ?: "#808080"), 7)
-            }, dp(26), dp(26))
-            label("   Tool ${use.row}    %.1f g".format(use.grams) +
-                (if (use.tower >= .05) "  ·  %.1f g tower".format(use.tower) else "") +
-                (if (use.support >= .05) "  ·  %.1f g support".format(use.support) else "") +
-                "\n   " + (input.filaments[use.row]?.name ?: Filaments.base(input.work.rows[input.choice.blends.keys.first() - 1].material)), 15, Color.WHITE)
-        }, LayoutParams(-1, -2).apply { bottomMargin = dp(4) })
-        if (input.choice.blends.size > input.choice.used.size || input.choice.mixed.isNotEmpty())
-            label("${input.choice.blends.size} source colors printed with ${input.choice.used.size} spools" +
-                input.choice.mixed.size.let { if (it > 0) ", $it of them mixed" else "" }, 14)
-        if (r.toolCommands > 0) label("${r.toolCommands} tool selections" +
-            (r.firstRow?.let { "  ·  model starts with Tool $it" } ?: ""), 14)
-        if (check.passed) label("Safety check passed  ·  known commands only, inside the build area, safe heat and speed", 14, mint)
-        else {
-            label("Safety check failed. Don’t print this slice.", 16, amber, true)
-            for (p in check.problems) label(p, 14, amber)
-        }
-        if (r.outside) label("Some paths leave the build area. Don’t print this slice.", 14, amber)
-        if (r.collision) label("Orca found paths that collide. Don’t print this slice.", 14, amber)
-        for (w in r.warnings) label(w, 14, amber)
-        if (r.heatCommands == 0) label("Only Tool 1 prints, so Orca leaves heating to OpenCreator, which takes " +
-            "it from the file’s settings. Footsy checked those.", 14, amber)
-        label("Sliced by Orca on this phone.", 13)
+    /** Everything that is known about the slice. */
+    internal fun details(done: SliceJobs.Done, input: SliceJobs.Input): Dialog = ui.sheet("Slice details") { close ->
+        val r = done.report
+        val check = done.check
+        if (check.passed) add(ui.note("Safety check passed. Known commands only, inside the build area, safe heat and speed.", true))
+        else add(ui.note((listOf("Safety check failed. Don’t print this slice.") + check.problems).joinToString("\n"), false))
+        if (r.outside) add(ui.note("Some paths leave the build area. Don’t print this slice.", false), 8)
+        if (r.collision) add(ui.note("Orca found paths that collide. Don’t print this slice.", false), 8)
+        for (w in r.warnings) add(ui.note(w, false), 8)
+        add(ui.text("${r.time}  ·  ${r.layers} layers  ·  %.1f g".format(r.grams), 17, look.ink, 700), 16)
+        for (use in r.uses) add(ui.row().apply {
+            addView(ui.dot(input.choice.spools[use.row]))
+            fill(ui.column().apply {
+                addView(ui.text("Tool ${use.row}   %.1f g".format(use.grams), 16, look.ink, 600))
+                addView(ui.text(listOfNotNull(input.filaments[use.row]?.name ?: Filaments.base(input.work.rows[input.choice.blends.keys.first() - 1].material),
+                    if (use.tower >= .05) "%.1f g tower".format(use.tower) else null,
+                    if (use.support >= .05) "%.1f g support".format(use.support) else null).joinToString("  ·  "), 13, look.soft))
+            }, 12)
+        }, 10)
+        val facts = listOfNotNull(
+            if (input.choice.blends.size > input.choice.used.size || input.choice.mixed.isNotEmpty())
+                "${input.choice.blends.size} colors printed with ${input.choice.used.size} spools" +
+                    input.choice.mixed.size.let { if (it > 0) ", $it of them mixed" else "" } + "." else null,
+            if (r.toolCommands > 0) "${r.toolCommands} tool selections" + (r.firstRow?.let { ", the model starts with Tool $it" } ?: "") + "." else null,
+            if (r.heatCommands == 0) "Only Tool 1 prints, so OpenCreator takes the heating from the file’s settings. Footsy checked those." else null,
+            done.sent?.let { "On your printer as ${it.name}." },
+            done.saved?.let { "Saved as Downloads/Footsy/$it." },
+            "Sliced by Orca on this phone.")
+        add(ui.text(facts.joinToString("\n"), 14, look.soft), 14)
+        if (done.printable && done.saved == null) add(ui.button(context.getString(R.string.save_slice), icon = R.drawable.ic_open) { it.isEnabled = false; save(done, input.number, close) }, 16)
     }
 }

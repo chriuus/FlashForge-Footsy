@@ -49,6 +49,46 @@ class PrinterLinkTest {
         }
     }
 
+    @Test fun followsAPrintWithStatusRequestsOnly() {
+        val busy = """{"webhooks":{"state":"ready"},"print_stats":{"state":"printing","filename":"a b/frog.gcode","print_duration":60.5,"info":{"current_layer":3,"total_layer":90}},
+            "display_status":{"progress":0.25},"virtual_sdcard":{"progress":0.3},"heater_bed":{"temperature":59.7,"target":60},"extruder1":{"temperature":219.8,"target":220}}"""
+        printer({ path -> 200 to when {
+            path.startsWith("/printer/objects/query?webhooks&print_stats&") -> """{"result":{"status":$busy}}"""
+            path == "/server/files/metadata?filename=a%20b%2Ffrog.gcode" -> """{"result":{"estimated_time":2000,"thumbnails":[
+                {"width":32,"size":100,"relative_path":".thumbs/frog-32.png"},{"width":300,"size":4000,"relative_path":".thumbs/frog-300.png"},
+                {"width":900,"size":9000000,"relative_path":".thumbs/huge.png"}]}}"""
+            path == "/server/files/gcodes/a%20b/.thumbs/frog-300.png" -> "PNG"
+            else -> error(path)
+        } }) { link, seen ->
+            val s = link.status()
+            assertEquals(PrinterStatus(PrinterStatus.State.PRINTING, "a b/frog.gcode", .25, 60.5, 3, 90,
+                listOf(PrinterStatus.Heat(219.8, 220.0)), PrinterStatus.Heat(59.7, 60.0)), s)
+            assertTrue(s.active)
+            val file = link.about(s.file)
+            assertEquals(2000.0, file.estimate!!, 0.0)
+            assertEquals("PNG", file.picture!!.decodeToString())
+            assertTrue(seen.toString(), seen.size == 3 && seen.all { it.startsWith("GET ") })
+        }
+        // A path that leaves the folder is not followed.
+        printer({ 200 to """{"result":{"thumbnails":[{"width":300,"size":40,"relative_path":"../../config/secret"}]}}""" }) { link, seen ->
+            assertNull(link.about("x.gcode").picture)
+            assertEquals(1, seen.size)
+        }
+    }
+
+    @Test fun readsEveryPrinterState() {
+        fun read(text: String) = PrinterLink.progress(JsonParser.parseString(text).asJsonObject)
+        fun state(word: String) = read("""{"webhooks":{"state":"ready"},"print_stats":{"state":"$word"}}""").state
+        assertEquals(listOf("IDLE", "PRINTING", "PAUSED", "FINISHED", "CANCELED", "FAILED", "NOT_READY"),
+            listOf("standby", "printing", "paused", "complete", "cancelled", "error", "new").map { state(it).name })
+        val down = read("""{"webhooks":{"state":"shutdown","state_message":"MCU lost\nmore"},"print_stats":{"state":"printing"}}""")
+        assertEquals(PrinterStatus.State.NOT_READY, down.state)
+        assertEquals("MCU lost", down.message)
+        assertEquals(PrinterStatus.State.NOT_READY, read("{}").state)
+        // The file position stands in while the slicer's own progress is still zero.
+        assertEquals(.3, read("""{"display_status":{"progress":0},"virtual_sdcard":{"progress":0.3}}""").progress, 0.0)
+    }
+
     @Test fun explainsWhatWentWrong() {
         fun fails(part: String, code: Int, body: String) = printer({ code to body }) { link, seen ->
             val problem = assertThrows(PrinterProblem::class.java) { link.spools() }
