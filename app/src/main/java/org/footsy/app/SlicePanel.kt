@@ -34,8 +34,7 @@ internal class SlicePanel(private val host: MainActivity, private val project: P
     }
 
     private fun current(input: SliceJobs.Input?) = input != null && input.export === export &&
-        input.plate == option.plate && input.choice == option.choice && input.fits(project) &&
-        input.filaments == host.mine.profiles(export) && input.extras == export.extras
+        input.fits(option, host.mine.profiles(export)) && input.fits(project)
 
     fun refresh() {
         val state = SliceJobs.state

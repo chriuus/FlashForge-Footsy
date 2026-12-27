@@ -164,6 +164,8 @@ internal class CreatorExport private constructor(
         } catch (e: NothingToPrint) {
             Option(number,emptyList(),e.message + " Turn a model back on in the plate view" +
                 if (number == null && p.plates.size > 1) ", or choose a single plate." else ".")
+        } catch (e: OffBed) {
+            Option(number,emptyList(),e.message!!)
         } catch (_: Exception) {
             Option(number,emptyList(),"Check the plate bounds and filament assignments.")
         }

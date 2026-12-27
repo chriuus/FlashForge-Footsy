@@ -16,6 +16,9 @@ internal class ToolLimit(val colors: List<ColorRow>) : IllegalArgumentException(
 internal class TowerSpace(plate: Int) : IllegalArgumentException("No free space for the prime tower on plate $plate. " +
     "Thinner layers need a larger tower, so try thicker layers. Otherwise move a model or turn one off in the plate view.")
 
+/** Usually a layout for a larger printer. */
+internal class OffBed : IllegalArgumentException("Part of this plate is outside the Creator 5’s 256 mm bed. The file may be laid out for a larger printer.")
+
 /** The user turned off every model that this copy would contain. */
 internal class NothingToPrint(plate: Int) : IllegalArgumentException("Everything on plate $plate is turned off.")
 

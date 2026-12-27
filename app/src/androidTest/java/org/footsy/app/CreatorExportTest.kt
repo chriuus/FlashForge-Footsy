@@ -52,6 +52,67 @@ class CreatorExportTest : InstrumentationTestCase() {
         return output.toByteArray()
     }
 
+    /** Optional: opens and prepares every model staged in cache/convert-fixtures and reports what is refused. */
+    fun testStagedModelsCanBePrepared() {
+        val context = instrumentation.targetContext
+        val files = java.io.File(context.cacheDir,"convert-fixtures").listFiles().orEmpty().sortedBy { it.length() }
+        if (!CreatorExport.available(context) || files.isEmpty()) return
+        fun why(e: Throwable) = "$e at " + e.stackTrace.first { "footsy" in it.className }.let { "${it.fileName}:${it.lineNumber}" }
+        for (file in files) {
+            val began = android.os.SystemClock.uptimeMillis()
+            val said = runCatching {
+                val (project, export) = CreatorExport.inspect(context,android.net.Uri.fromFile(file))
+                // Without plates there is nothing to prepare. Read them again to see why.
+                if (export == null) ZipFile(file).use { zip ->
+                    val text = zip.getInputStream(zip.getEntry("Metadata/project_settings.config")).reader().readText()
+                    ModelArchive(zip,Layout.read(text),project.rows.size,MeshStorage(context.cacheDir)).load()
+                }
+                export!!.options.map { option ->
+                    val name = option.plate?.toString() ?: "all"
+                    val choice = option.choice ?: return@map "$name: ${option.message}"
+                    runCatching { export.convert(context,project,choice,option.plate,context.cacheDir).file.delete() }
+                        .fold({ "$name: ok" },{ "$name: REFUSED ${why(it)}" })
+                }.groupBy { it.substringAfter(": ") }.map { (k, v) -> v.joinToString(",") { it.substringBefore(": ") } + " " + k }.joinToString(" | ")
+            }.getOrElse { "NOT OPENED ${why(it)}" }
+            instrumentation.sendStatus(2,android.os.Bundle().apply {
+                putString("stream","\n${file.name} ${android.os.SystemClock.uptimeMillis() - began} ms: $said") })
+        }
+    }
+
+    /** Orca puts the name of the model in the file name. The copy must not depend on it or carry it along. */
+    fun testModelFilesNamedByOrca() {
+        val context = instrumentation.targetContext
+        if (!CreatorExport.available(context)) return
+        val job = java.nio.file.Files.createTempDirectory(context.cacheDir.toPath(),"names-").toFile()
+        try {
+            val input = java.io.File(job,"source.3mf")
+            val names = listOf("My frog - smooth (v2)_1","K\u00f6nig & co_2","object_1")
+            ZipOutputStream(input.outputStream()).use { zip ->
+                fun entry(name: String, text: String) { zip.putNextEntry(ZipEntry(name)); zip.write(text.toByteArray()); zip.closeEntry() }
+                entry("Metadata/project_settings.config","""{"filament_type":["PLA"],"filament_colour":["#FFFFFF"]}""")
+                names.forEachIndexed { i, name -> entry("3D/Objects/$name.model", """<model><resources><object id="1"><mesh><vertices>
+                    <vertex x="${20 * i}" y="10" z="0"/><vertex x="${20 * i + 5}" y="10" z="0"/><vertex x="${20 * i}" y="15" z="5"/></vertices>
+                    <triangles><triangle v1="0" v2="1" v3="2"/></triangles></mesh></object></resources></model>""") }
+                entry("3D/3dmodel.model","<model><resources>" + names.withIndex().joinToString("") { (i, name) ->
+                    """<object id="${i + 2}"><components><component objectid="1" p:path="/3D/Objects/${name.replace("&","&amp;")}.model"/></components></object>""" } +
+                    "</resources><build>" + (2..4).joinToString("") { "<item objectid=\"$it\"/>" } + "</build></model>")
+                entry("Metadata/model_settings.config","<config>" + (2..4).joinToString("") { "<object id=\"$it\"><metadata key=\"extruder\" value=\"1\"/></object>" } +
+                    "<plate><metadata key=\"plater_id\" value=\"1\"/>" + (2..4).joinToString("") {
+                    "<model_instance><metadata key=\"object_id\" value=\"$it\"/><metadata key=\"instance_id\" value=\"0\"/></model_instance>" } + "</plate></config>")
+            }
+            val target = context.assets.open("creator-target.json").bufferedReader().use { JsonParser.parseReader(it).asJsonObject }
+            val saved = CreatorArchive.convert(input,target,job).file
+            assertEquals(listOf(0f,20f,40f),ProjectReader.inspectFile(saved).plates.single().objects.map { it.initial.l })
+            ZipFile(saved).use { zip ->
+                val files = zip.entries().toList().map { it.name }
+                assertEquals((1..3).map { "3D/Objects/object_$it.model" },files.filter { it.startsWith("3D/Objects/") })
+                for (file in files) assertFalse(file,zip.getInputStream(zip.getEntry(file)).reader().readText().contains("frog"))
+                val links = zip.getInputStream(zip.getEntry("3D/_rels/3dmodel.model.rels")).reader().readText()
+                assertEquals((1..3).toList(),Regex("object_([0-9])[.]model").findAll(links).map { it.groupValues[1].toInt() }.toList())
+            }
+        } finally { check(job.deleteRecursively()) }
+    }
+
     fun testSplitSharedMeshAndPlateSpecificRecipes() {
         val context = instrumentation.targetContext
         if (!CreatorExport.available(context)) return
@@ -85,7 +146,7 @@ class CreatorExportTest : InstrumentationTestCase() {
                     </model_instance>"""
                 entry("Metadata/model_settings.config", """<config>
                     <object id="1"><metadata key="extruder" value="1"/></object>
-                    <object id="2"><metadata key="extruder" value="6"/></object>
+                    <object id="2"><metadata key="extruder" value="6"/><text_info text="Private words" font_name="Arial"/></object>
                     <object id="3"><metadata key="extruder" value="5"/></object>
                     <object id="4"><metadata key="extruder" value="4"/></object>
                     <plate><metadata key="plater_id" value="1"/>${instance(1)}${instance(4)}</plate>
@@ -114,6 +175,8 @@ class CreatorExportTest : InstrumentationTestCase() {
                 assertTrue(xml.contains("""object_id="4" instance_id="0" """))
                 assertTrue(xml.contains("""key="filament_maps" value="1 2 3 4 4" """.trim()))
                 assertFalse(xml.contains("307.2"))
+                // What was typed for raised text only matters in an editor.
+                assertFalse(xml.contains("text_info") || xml.contains("Private words"))
             }
 
             // Drag one copy of a shared mesh and leave out a model. Both have to reach the file.

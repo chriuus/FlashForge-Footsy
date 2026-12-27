@@ -70,7 +70,7 @@ class SliceTest : InstrumentationTestCase() {
             export.slots.indices.associate { export.slots[it].id to Blend.of(tools[it]) }))
     }
     private fun begin(project: Project, export: CreatorExport, choice: ToolChoice, filaments: Map<Int, Filaments.Profile> = emptyMap()) =
-        SliceJobs.start(context, SliceJobs.Input(export, project, export.selected.plate, export.selected.plate ?: 1, choice, filaments))
+        SliceJobs.start(context, SliceJobs.Input(export, project, export.selected.plate, export.selected.plate ?: 1, choice, filaments, export.extras))
 
     private fun await(seconds: Int = 90): SliceJobs.State {
         val end = SystemClock.uptimeMillis() + seconds * 1000
@@ -256,6 +256,66 @@ class SliceTest : InstrumentationTestCase() {
         }
     }
 
+    /** Supports and a brim next to several tools and the prime tower. Every slice has to pass the safety check in [await]. */
+    fun testBrimAndSupportsWithSeveralTools() {
+        if (!SliceEngine.available(context)) return
+        withUri({ out ->
+            ZipOutputStream(out).use { zip ->
+                fun entry(path: String, value: String) { zip.putNextEntry(ZipEntry(path)); zip.write(value.toByteArray()); zip.closeEntry() }
+                fun ring(x0: Int, half: Int, z: Int) = listOf(-1 to -1, 1 to -1, 1 to 1, -1 to 1).joinToString("") { (x, y) ->
+                    "<vertex x=\"${x0 + x * half}\" y=\"${100 + y * half}\" z=\"$z\"/>" }
+                entry("Metadata/project_settings.config", """{"filament_type":["PLA","PLA","PLA"],"filament_colour":["#112231","#112232","#112233"],"layer_height":"0.2"}""")
+                entry("3D/3dmodel.model", "<model><resources>" + (1..3).joinToString("") { id ->
+                    cube(id, 0, 10, 10).replace(Regex("<vertices>.*</vertices>"), "<vertices>" + ring(60 * id, 5, 0) + ring(60 * id, 18, 5) + "</vertices>") } +
+                    "</resources><build>" + (1..3).joinToString("") { "<item objectid=\"$it\"/>" } + "</build></model>")
+                entry("Metadata/model_settings.config", "<config>" + (1..3).joinToString("") {
+                    "<object id=\"$it\"><metadata key=\"extruder\" value=\"$it\"/></object>" } + "<plate><metadata key=\"plater_id\" value=\"1\"/>" +
+                    (1..3).joinToString("") { """<model_instance><metadata key="object_id" value="$it"/><metadata key="instance_id" value="0"/>
+                    <metadata key="identify_id" value="${it + 10}"/></model_instance>""" } + "</plate></config>")
+            }
+        }) { project, export ->
+            for (support in Extras.Support.entries.drop(1)) for (brim in listOf(Extras.Brim.NONE, Extras.Brim.WIDE)) {
+                instrumentation.runOnMainSync { export.extras = Extras(brim, support) }
+                val r = slice(project, export, 4, 1, 3)
+                assertEquals("$support $brim", setOf(3, 0, 2), r.tools)
+                assertTrue("$support $brim", !r.outside && !r.collision)
+                assertEquals("$support $brim", support != Extras.Support.NONE, r.uses.sumOf { it.support } > .05)
+            }
+        }
+    }
+
+    /** Three colors in the file, but the first plate prints with one and the second with two. */
+    fun testAPlateOutOfAllPlatesNeedsOnlyItsOwnTools() {
+        if (!SliceEngine.available(context)) return
+        withUri({ out ->
+            ZipOutputStream(out).use { zip ->
+                fun entry(path: String, value: String) { zip.putNextEntry(ZipEntry(path)); zip.write(value.toByteArray()); zip.closeEntry() }
+                entry("Metadata/project_settings.config", """{"filament_type":["PLA","PLA","PLA"],"filament_colour":["#112231","#112232","#112233"],"layer_height":"0.2"}""")
+                entry("3D/3dmodel.model", "<model><resources>" + (1..3).joinToString("") { cube(it, 60 * it, 10, 10) } + "</resources><build>" +
+                    (1..3).joinToString("") { "<item objectid=\"$it\"${if (it > 1) " transform=\"1 0 0 0 1 0 0 0 1 307.2 0 0\"" else ""}/>" } + "</build></model>")
+                fun plate(n: Int, ids: IntRange) = "<plate><metadata key=\"plater_id\" value=\"$n\"/>" + ids.joinToString("") {
+                    """<model_instance><metadata key="object_id" value="$it"/><metadata key="instance_id" value="0"/></model_instance>""" } + "</plate>"
+                entry("Metadata/model_settings.config", "<config>" + (1..3).joinToString("") {
+                    "<object id=\"$it\"><metadata key=\"extruder\" value=\"$it\"/></object>" } + plate(1, 1..1) + plate(2, 2..3) + "</config>")
+            }
+        }) { project, export ->
+            val all = export.options.single { it.plate == null }
+            assertEquals(3, all.choice!!.used.size)
+            for (plate in project.plates) {
+                instrumentation.runOnMainSync {
+                    export.selected = all
+                    SliceJobs.start(context, SliceJobs.Input(export, project, null, plate.number, all.choice!!))
+                }
+                val state = await()
+                assertTrue(state.toString(), state is SliceJobs.Done)
+                val input = SliceJobs.input!!
+                assertTrue(input.fits(all, emptyMap()) && input.fits(project))
+                assertEquals(plate.colors.map { all.choice!!.blends.getValue(it).tool }.toSet(), input.choice.used.toSet())
+                assertEquals(input.choice.used.toSet(), (state as SliceJobs.Done).report.uses.map { it.row }.toSet())
+            }
+        }
+    }
+
     fun testMixedColorAlternatesWholeLayers() {
         if (!SliceEngine.available(context)) return
         withProject(3, 12) { project, export ->
@@ -301,11 +361,16 @@ class SliceTest : InstrumentationTestCase() {
                     .mapIndexedNotNull { i, name -> if (name.isBlank()) null else i + 1 to requireNotNull(export.filaments.named(name)) }.toMap()
                 if (tuned != null) option.choice = option.fit(tuned.drop(1).withIndex().associate { (i, hex) -> i + 1 to hex }
                     .ifEmpty { option.suggested!!.spools }, tuned[0].toDouble())
+                // Optional brim and support choice, for example "WIDE TREE".
+                java.io.File(context.cacheDir, "slice-fixture-extras.txt").takeIf { it.exists() }?.readText()?.trim()?.split(' ')?.let { (brim, support) ->
+                    instrumentation.runOnMainSync { export.extras = Extras(Extras.Brim.valueOf(brim), Extras.Support.valueOf(support)) } }
                 val n = export.choice!!.used.size
                 val began = SystemClock.uptimeMillis()
                 if (export.slots.size > 4 || tuned != null) instrumentation.runOnMainSync { begin(project, export, export.choice!!, filaments) }
                 else start(project, export, *IntArray(n) { n - it })
                 val state = await(1500)
+                // Preparing it again here shows where it stopped.
+                if (state is SliceJobs.Failed) export.convert(context, project, export.choice!!, option.plate, context.cacheDir, filaments).file.delete()
                 assertTrue(state.toString(), state is SliceJobs.Done)
                 val turned = (state as SliceJobs.Done).report
                 // Left for the offline path comparison. The harness removes it.
@@ -324,7 +389,7 @@ class SliceTest : InstrumentationTestCase() {
                     putString("stream", "\n$loaded\nTurned ${line(turned)} ms=${SystemClock.uptimeMillis() - began}\n")
                 })
                 // Orca writes no tool command when only Tool 1 prints. OpenCreator then starts with that tool.
-                assertEquals(export.choice!!.used.map { it - 1 }.toSet(), turned.tools.ifEmpty { setOf(0) })
+                assertEquals(SliceJobs.input!!.choice.used.map { it - 1 }.toSet(), turned.tools.ifEmpty { setOf(0) })
                 assertTrue(state.printable)
                 val saved = Downloads.save(context, "Footsy-test-${SystemClock.uptimeMillis()}.gcode", state.gcode, state.check)
                 try {

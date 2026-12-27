@@ -16,11 +16,15 @@ internal object CreatorArchive {
     private const val META = "Metadata/model_settings.config"
     private const val CONFIG = "Metadata/project_settings.config"
     private const val HEADER = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
-    private val objectPath = Regex("3D/Objects/[A-Za-z0-9_-][A-Za-z0-9_.-]{0,180}[.]model")
+    /** Orca names these files after the model, so any name can be read. The copy gets names of its own. */
+    private val objectPath = Regex("3D/Objects/[^/\\\\\\p{Cntrl}]{1,240}[.]model")
+    private fun MutableSet<String>.renamed(path: String): String { add(path); return "3D/Objects/object_${indexOf(path) + 1}.model" }
     private val decimal = Regex("-?([0-9]+([.][0-9]*)?|[.][0-9]+)([Ee][+-]?[0-9]+)?")
     private val spaces = Regex("\\s+")
     private val modelTags = setOf("resources","components","build","mesh","vertices","triangles")
     private val metaTags = setOf("config","model_instance","assemble")
+    /** Notes for the editor, such as the typed words behind raised text. The shape itself is in the mesh. */
+    private val editing = setOf("mesh_stat","text_info","slic3rpe:text","slic3rpe:shape")
     private val subtypes = setOf("normal_part","negative_part","modifier_part","support_enforcer","support_blocker")
     private val paintKeys = setOf("paint_supports","paint_seam","paint_fuzzy_skin")
     private val identifiers = setOf("object_id","instance_id","identify_id","plater_id")
@@ -45,9 +49,8 @@ internal object CreatorArchive {
                  extras: Extras = Extras()): CreatorPlan {
             val scoped = if (number == null) project else
                 project.copy(plates = listOf(project.plates.single { it.number == number }))
-            require(scoped.plates.isNotEmpty() && scoped.plates.all { p -> p.printing.all { it.bounds.onBed() } }) {
-                "The layout needs placement review on the Creator bed"
-            }
+            require(scoped.plates.isNotEmpty())
+            if (!scoped.plates.all { p -> p.printing.all { it.bounds.onBed() } }) throw OffBed()
             scoped.plates.firstOrNull { it.printing.isEmpty() }?.let { throw NothingToPrint(it.number) }
             if (scoped.plates.size > 1) require(project.layout.width == 256f && project.layout.depth == 256f)
             val columns = kotlin.math.ceil(kotlin.math.sqrt(maxOf(1,plateCount).toDouble())).toInt()
@@ -125,7 +128,7 @@ internal object CreatorArchive {
                 }
                 val paths = linkedSetOf<String>()
                 var budget = ModelArchive.MAX_XML
-                fun xml(name: String) = entry(name) {
+                fun xml(name: String, copy: String = name) = entry(copy) {
                     val part = requireNotNull(zip.getEntry(name))
                     require(part.size in 1..budget)
                     budget -= part.size
@@ -139,7 +142,7 @@ internal object CreatorArchive {
                     val next = paths.firstOrNull { it !in done } ?: break
                     require(done.size < 128)
                     done.add(next)
-                    xml(next)
+                    xml(next, paths.renamed(next))
                 }
                 xml(META)
                 entry(CONFIG) { writer.write(config.toString()) }
@@ -154,7 +157,7 @@ internal object CreatorArchive {
                     writer.write("</Relationships>")
                 }
                 links("_rels/.rels", listOf(ROOT))
-                links("3D/_rels/3dmodel.model.rels", paths)
+                links("3D/_rels/3dmodel.model.rels", paths.map { paths.renamed(it) })
             }
             Result(output, plan.physical.size, plan.mixes.size, notes, plan.rows.size)
         } catch (failure: Throwable) {
@@ -233,7 +236,7 @@ internal object CreatorArchive {
                 if (meta) metadata(a)
                 return
             }
-            if (meta && q == "mesh_stat") return
+            if (meta && q in editing) { skipping = depth; return }
             if (meta && q == "model_instance") { require(held == null); held = java.io.StringWriter() }
             w.write("<")
             w.write(q)
@@ -271,8 +274,7 @@ internal object CreatorArchive {
                     a.getValue("p:path")?.let {
                         val path = it.removePrefix("/")
                         require(q == "component" && objectPath.matches(path))
-                        paths.add(path)
-                        attr("p:path","/$path")
+                        attr("p:path","/" + paths.renamed(path))
                     }
                     transform(a,if (q == "item") a.getValue("objectid").toInt() else null,item)
                     if (q == "item") attr("printable","1")
@@ -288,7 +290,8 @@ internal object CreatorArchive {
                         val key = a.getQName(i)
                         val v = a.getValue(i)
                         when (key) {
-                            "v1","v2","v3" -> Unit
+                            // Only the auto-orient button of the desktop slicers reads face_property.
+                            "v1","v2","v3","face_property" -> Unit
                             "paint_color","slic3rpe:mmu_segmentation" -> attr("paint_color", plan.paint(v))
                             in paintKeys -> {
                                 require(v.length <= 65536 && v.all { it.digitToIntOrNull(16) != null })
@@ -356,7 +359,7 @@ internal object CreatorArchive {
                 if (!keep) return
                 sink.write(text.toString())
             }
-            if (q != "metadata" && !(meta && q == "mesh_stat")) w.write("</$q>")
+            if (q != "metadata") w.write("</$q>")
         }
     }
 }

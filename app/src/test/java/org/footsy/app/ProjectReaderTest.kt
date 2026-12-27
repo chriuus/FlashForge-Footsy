@@ -43,6 +43,16 @@ class ProjectReaderTest {
         assertTrue(p.sublayers)
     }
 
+    /** Bambu Studio 2.7 and later. */
+    @Test fun oneValueForEveryFilament() {
+        val p = read("""{"filament_colour":["#F2910B","#A7A6A8"],"filament_type":["PLA","PLA"],"filament_is_mixed":["0"],"filament_mixed_components":[""]}""")
+        assertEquals(2, p.physical.size)
+        assertEquals(listOf("PLA", "PLA"), p.rows.map { it.material })
+        // Not a way around the checks on mixes, and other lengths are still an error.
+        assertThrows(IllegalArgumentException::class.java) { read("""{"filament_colour":["#F2910B","#A7A6A8"],"filament_is_mixed":["1"],"filament_mixed_components":["1,2"],"filament_mixed_sublayer_ratios":["0.5,0.5"]}""") }
+        assertThrows(IllegalArgumentException::class.java) { read("""{"filament_colour":["#F2910B","#A7A6A8","#000000"],"filament_is_mixed":["0","0"]}""") }
+    }
+
     @Test fun malformed() {
         for (bad in listOf("1,1", "1,3", "1,4", "0,2")) {
             assertThrows(IllegalArgumentException::class.java) { read(sample.replace("1,2", bad)) }

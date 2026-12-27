@@ -129,6 +129,8 @@ object ProjectReader {
             require(reader.peek() == JsonToken.END_DOCUMENT)
         }
         val colors = lists.getValue("filament_colour")
+        // Newer Bambu Studio writes a setting that is the same for every filament once. Orca reads it for all of them too.
+        for ((key, list) in lists) if (list.size == 1 && key != "filament_colour") lists[key] = List(colors.size) { list[0] }
         require(colors.isNotEmpty() && lists.values.all { it.size == colors.size })
         val mixed = lists["filament_is_mixed"]?.map(::flag) ?: List(colors.size) { false }
         val rows = colors.mapIndexed { i, hex ->
