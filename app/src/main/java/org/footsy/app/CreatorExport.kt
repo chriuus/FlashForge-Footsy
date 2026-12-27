@@ -1,11 +1,8 @@
 package org.footsy.app
 
-import android.content.ContentValues
 import android.content.Context
 import android.net.Uri
 import android.os.Build
-import android.os.Environment
-import android.provider.MediaStore
 import com.google.gson.JsonParser
 import java.io.File
 import java.security.DigestInputStream
@@ -168,28 +165,12 @@ internal class CreatorExport private constructor(
     }
 
     fun save(context: Context, project: Project, choice: ToolChoice, plate: Int? = selected.plate): Saved {
-        if (Build.VERSION.SDK_INT < 29) error("Saving requires Android 10 or later")
-        val resolver = context.contentResolver
+        Downloads.require()
         val result = convert(context, project, choice, plate, context.cacheDir)
         try {
             val name = "Creator5-" + (plate?.let { "Plate-$it-" } ?: "") + System.currentTimeMillis() + ".3mf"
-            val values = ContentValues().apply {
-                put(MediaStore.MediaColumns.DISPLAY_NAME, name)
-                put(MediaStore.MediaColumns.MIME_TYPE, "model/3mf")
-                put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/Footsy")
-                put(MediaStore.MediaColumns.IS_PENDING, 1)
-            }
-            val output = requireNotNull(resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values))
-            try {
-                requireNotNull(resolver.openOutputStream(output)).use { out ->
-                    result.file.inputStream().use { check(it.copyTo(out) == result.file.length()) }
-                }
-                values.clear()
-                values.put(MediaStore.MediaColumns.IS_PENDING, 0)
-                check(resolver.update(output, values, null, null) == 1)
-            } catch (e: Exception) {
-                resolver.delete(output, null, null)
-                throw e
+            val output = Downloads.save(context, name, "model/3mf") { out ->
+                result.file.inputStream().use { check(it.copyTo(out) == result.file.length()) }
             }
             return Saved(output, (listOf("Saved in Downloads/Footsy\n$name") + result.notes).joinToString("\n"))
         } finally {

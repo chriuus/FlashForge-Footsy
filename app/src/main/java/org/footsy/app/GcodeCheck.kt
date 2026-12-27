@@ -40,6 +40,8 @@ internal class GcodeCheck private constructor(private val tools: Set<Int>, priva
     private var tool = -1
     private val selected = sortedSetOf<Int>()
     private val printed = sortedSetOf<Int>()
+    private var first = -1
+    private var firstHeight = 0.0
     private val target = IntArray(4) { -1 }
     private val hot = BooleanArray(4)
     /** Tools that extruded before the file heated them. OpenCreator can do that from the settings block. */
@@ -65,6 +67,8 @@ internal class GcodeCheck private constructor(private val tools: Set<Int>, priva
         require(tools.isNotEmpty() && tools.all { it in 0..3 })
         val sha = MessageDigest.getInstance("SHA-256")
         var held = 0
+        val head = java.io.ByteArrayOutputStream()
+        var tail = ByteArray(0)
         text = ByteArray(1 shl 18)
         while (true) {
             if (held == text.size) {
@@ -74,6 +78,9 @@ internal class GcodeCheck private constructor(private val tools: Set<Int>, priva
             val n = input.read(text, held, text.size - held)
             if (n < 0) break
             sha.update(text, held, n)
+            if (head.size() < WINDOW) head.write(text, held, minOf(n, WINDOW - head.size()))
+            tail = if (n >= WINDOW) text.copyOfRange(held + n - WINDOW, held + n)
+                else (tail + text.copyOfRange(held, held + n)).let { it.copyOfRange(maxOf(0, it.size - WINDOW), it.size) }
             val size = held + n
             var from = 0
             for (i in held until size) if (text[i] == '\n'.code.toByte()) {
@@ -88,6 +95,7 @@ internal class GcodeCheck private constructor(private val tools: Set<Int>, priva
         val rest = ByteArray(65536)
         while (true) { val n = input.read(rest); if (n < 0) break; sha.update(rest, 0, n) }
         finish()
+        if (problems.isEmpty()) startup(head.toString("UTF-8"), String(tail, Charsets.UTF_8))
         return Result(problems.toList(), sha.digest().joinToString("") { "%02x".format(it) }, line, highest, fastest / 60)
     }
 
@@ -187,7 +195,7 @@ internal class GcodeCheck private constructor(private val tools: Set<Int>, priva
             if (e < -MOST_BACK) problem("filament is pulled back %.1f mm.".format(-e))
             if (e > 0 && !flat && e > MOST_BACK) problem("%.1f mm of filament is pushed out in one place.".format(e))
             if (e > 0 && flat) {
-                printed.add(now)
+                if (printed.add(now) && printed.size == 1) { first = now; firstHeight = nz }
                 val length = hypot(nx - x, ny - y)
                 // Filament area over path length is the size of the printed line.
                 if (length.isNaN()) problem("printing before the position is known.")
@@ -310,7 +318,37 @@ internal class GcodeCheck private constructor(private val tools: Set<Int>, priva
         if (trusted.isNotEmpty() && tools.size > 1) wrong("Tool ${trusted.first() + 1} prints before it is heated.")
     }
 
+    /**
+     * OpenCreator builds its own start (homing, heating, purging, leveling) from the first and last 64 KB of the file.
+     * This follows its published rules and refuses a file from which it would read something else than what is printed.
+     * https://opencreatorcfw.github.io/reference/print-workflow/print-start/
+     */
+    private fun startup(head: String, tail: String) {
+        fun wrong(what: String) { if (problems.size < 8) problems.add("OpenCreator could start this file wrongly: $what") }
+        fun command(pattern: String) = Regex("(?m)^$pattern").find(head)?.groupValues?.get(1)
+        fun setting(key: String) = Regex("(?m)^; ${Regex.escape(key)} = (.*)$").findAll(tail).map { it.groupValues[1].trim() }.toList().singleOrNull()
+        fun numbers(key: String) = setting(key)?.split(',')?.map { it.trim().toDoubleOrNull() ?: Double.NaN }
+        val used = numbers("filament used [mm]")
+        if (used == null || used.indices.filter { !(used[it] <= 0) }.toSet() != tools) return wrong("the list of used filaments does not match.")
+        // Orca leaves out tool and heat when only Tool 1 prints.
+        val start = command("T([0-3])\\b")?.toInt() ?: used.indexOfFirst { it > 0 }
+        if (start != first || tools.size > 1 && command("T([0-3])\\b") == null) wrong("the first tool is unclear.")
+        val initial = numbers("nozzle_temperature_initial_layer")
+        val heat = (command("M109 S([0-9.]+)") ?: command("M104 S([0-9.]+)"))?.toDoubleOrNull() ?: initial?.getOrNull(start)
+        if (heat == null || heat < nozzle.first || heat > nozzle.last || heat != initial?.getOrNull(start)) wrong("the first nozzle temperature is unclear.")
+        val warm = command("M1[49]0 S([0-9.]+)")?.toDoubleOrNull()
+        if (warm == null || warm <= 0 || warm > bed) wrong("the bed temperature is unclear.")
+        val height = setting("first_layer_height")?.toDoubleOrNull()
+        if (height == null || height !in LOWEST..0.4 || !sublayers && kotlin.math.abs(height - firstHeight) > .002) wrong("the first layer height does not match.")
+        val route = numbers("filament_nozzle_map")
+        if (route == null || tools.any { route.getOrNull(it) != it.toDouble() }) wrong("filaments are routed to other tools.")
+        if (numbers("idle_temperature")?.all { it >= 0 && it <= nozzle.last } != true) wrong("the waiting temperature is out of range.")
+        for (word in listOf("poop=", "C5_PRINT_START")) if (head.contains(word, true) || tail.contains(word, true)) wrong("it contains $word.")
+    }
+
     companion object {
+        /** How much OpenCreator reads from each end of a file. */
+        private const val WINDOW = 65536
         private const val BED = 256.0
         private const val LOWEST = .08
         private const val FASTEST = 600.0

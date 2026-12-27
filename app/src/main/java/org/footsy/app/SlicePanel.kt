@@ -7,6 +7,7 @@ import android.view.View
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.ProgressBar
+import kotlin.concurrent.thread
 
 /** Slice, progress, cancel and the measured result for the current plate and tool choices. */
 internal class SlicePanel(private val host: MainActivity, private val project: Project,
@@ -66,6 +67,7 @@ internal class SlicePanel(private val host: MainActivity, private val project: P
             is SliceJobs.Done -> {
                 report(state.report, SliceJobs.input!!, state.check)
                 if (state.paths != null) action(R.string.view_layers, true) { host.showLayers() }
+                if (state.printable) save(state, SliceJobs.input!!.number)
             }
             is SliceJobs.Failed -> with(host) { label("Couldn’t slice this plate. " + state.message, 14, amber) }
             SliceJobs.Canceled -> with(host) { label("Slicing canceled. Nothing was saved.", 14) }
@@ -82,6 +84,28 @@ internal class SlicePanel(private val host: MainActivity, private val project: P
         }
     }
 
+    private fun save(done: SliceJobs.Done, number: Int) {
+        if (done.saved == null) action(R.string.save_slice, false) {
+            val app = context.applicationContext
+            val name = "Footsy-Plate-$number-" + java.text.SimpleDateFormat("MMdd-HHmmss", java.util.Locale.US).format(java.util.Date()) + ".gcode"
+            it.isEnabled = false
+            thread(name = "slice-save") {
+                val result = runCatching { Downloads.save(app, name, done.gcode, done.check) }
+                post {
+                    if (result.isSuccess) { done.saved = name; refresh() }
+                    else {
+                        it.isEnabled = true
+                        AlertDialog.Builder(context).setTitle("Couldn’t save the sliced file")
+                            .setMessage("Check the free storage, then try again or slice again.").setPositiveButton("OK", null).show()
+                    }
+                }
+            }
+        } else with(host) {
+            label("Saved in Downloads/Footsy\n${done.saved}", 14, mint)
+            label("Upload it on your printer’s web page and start it there. Stay with the first prints, ready to stop them.", 14)
+        }
+    }
+
     private fun start(number: Int) {
         if (!SliceJobs.working)
             SliceJobs.start(context, SliceJobs.Input(export, project, option.plate, number, option.choice!!))
@@ -94,13 +118,13 @@ internal class SlicePanel(private val host: MainActivity, private val project: P
         if (line?.text?.toString() != text) line?.text = text
     }
 
-    private fun action(title: Int, primary: Boolean, run: () -> Unit) {
+    private fun action(title: Int, primary: Boolean, run: (Button) -> Unit) {
         addView(Button(context).apply {
             setText(title)
             isAllCaps = false
             background = host.shape(if (primary) host.mint else Color.parseColor("#20373F"), 14)
             setTextColor(if (primary) Color.parseColor("#102329") else Color.WHITE)
-            setOnClickListener { run() }
+            setOnClickListener { run(this) }
         }, LayoutParams(-1, host.dp(52)).apply { setMargins(0, host.dp(8), 0, host.dp(8)) })
     }
 
@@ -129,8 +153,8 @@ internal class SlicePanel(private val host: MainActivity, private val project: P
         if (r.outside) label("Some paths leave the build area. Don’t print this slice.", 14, amber)
         if (r.collision) label("Orca found paths that collide. Don’t print this slice.", 14, amber)
         for (w in r.warnings) label(w, 14, amber)
-        if (r.heatCommands == 0) label("Single-tool file with no heating command. OpenCreator should heat from the file’s settings. " +
-            "This has not been tested on a printer.", 14, amber)
-        label("Real Orca result, kept private on this phone. Printing is not available yet.", 13)
+        if (r.heatCommands == 0) label("Only Tool 1 prints, so Orca leaves heating to OpenCreator, which takes " +
+            "it from the file’s settings. Footsy checked those.", 14, amber)
+        label("Sliced by Orca on this phone. Footsy can’t send files to the printer yet.", 13)
     }
 }

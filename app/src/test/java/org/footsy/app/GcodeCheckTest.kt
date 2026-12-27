@@ -48,9 +48,12 @@ G1 Z.4
 G1 X120 Y100 E.7 F6000
 M73 P100 R0
 ; EXECUTABLE_BLOCK_END
-
+; filament used [mm] = 14.00, 7.00
 ; CONFIG_BLOCK_START
 ; filament_type = PLA;PLA
+; first_layer_height = 0.200
+; filament_nozzle_map = 0,1
+; idle_temperature = 0,0
 ; gcode_flavor = klipper
 ; hot_plate_temp = 50,50
 ; hot_plate_temp_initial_layer = 55,55
@@ -145,8 +148,22 @@ M73 P100 R0
         assertFalse(check("x".repeat(3 shl 20)).passed)
     }
 
+    @Test fun refusesWhatOpenCreatorWouldMisread() {
+        refused("used filaments", "14.00, 7.00", "14.00, 0.00")
+        refused("used filaments", "; filament used [mm] = 14.00, 7.00\n", "")
+        refused("first layer height", "first_layer_height = 0.200", "first_layer_height = 0.300")
+        refused("other tools", "filament_nozzle_map = 0,1", "filament_nozzle_map = 1,0")
+        refused("waiting temperature", "idle_temperature = 0,0", "idle_temperature = 0,300")
+        refused("first nozzle", "nozzle_temperature_initial_layer = 220,220", "nozzle_temperature_initial_layer = 230,220")
+        refused("bed temperature", "M140 S55\n", "")
+        refused("poop=", "; total layer number: 2", "; total layer number: 2 ; poop=5")
+        refused("first tool", "; HEADER_BLOCK_END", "; HEADER_BLOCK_END\n" + "; filler\n".repeat(9000))
+        // The settings sit further from the end than OpenCreator looks.
+        refused("used filaments", "; CONFIG_BLOCK_END", "; filler = x\n".repeat(6000) + "; CONFIG_BLOCK_END")
+    }
+
     @Test fun aSingleToolMayBeHeatedByOpenCreator() {
-        val one = good.replace(Regex("(?s)M104 S140 T0.*?M400\n"), "").replace("T0\nM109 S220 T0 ; set nozzle temperature and wait for it to be reached\n", "")
+        val one = good.replace(Regex("(?s)M104 S140 T0.*?M400\n"), "").replace("T0\nM109 S220 T0 ; set nozzle temperature and wait for it to be reached\n", "").replace("14.00, 7.00", "14.00, 0.00")
         assertEquals(emptyList<String>(), check(one, setOf(0)).problems)
         assertFalse(check(one, setOf(1)).problems.isEmpty() && one.contains("T0"))
         assertFalse(check(one.replace("nozzle_temperature_initial_layer = 220", "nozzle_temperature_initial_layer = 0"), setOf(0)).passed)

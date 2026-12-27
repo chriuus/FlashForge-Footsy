@@ -28,6 +28,7 @@
     <string name="save_plate">Save plate %1$d copy</string>
     <string name="slice_plate">Slice plate</string>
     <string name="cancel_slice">Cancel slicing</string>
+    <string name="save_slice">Save sliced file</string>
     <string name="view_layers">View layers</string>
     <string name="loading_layers">Loading sliced layers…</string>
     <string name="layers_title">Plate %1$d    ·    Sliced layers</string>

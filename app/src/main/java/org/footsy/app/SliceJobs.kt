@@ -25,7 +25,12 @@ internal object SliceJobs {
     sealed interface State
     data class Working(val percent: Int, val text: String) : State
     /** [paths] is missing when the engine could not write a layer preview. */
-    data class Done(val report: SliceReport, val gcode: File, val paths: File?, val check: GcodeCheck.Result) : State
+    data class Done(val report: SliceReport, val gcode: File, val paths: File?, val check: GcodeCheck.Result) : State {
+        /** Nothing found by Orca or by Footsy speaks against printing this file. */
+        val printable get() = check.passed && !report.outside && !report.collision
+        /** Where the user saved this slice, once they did. */
+        var saved: String? = null
+    }
     data class Failed(val message: String) : State
     object Canceled : State
 

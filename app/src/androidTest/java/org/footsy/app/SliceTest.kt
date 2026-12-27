@@ -271,6 +271,8 @@ class SliceTest : InstrumentationTestCase() {
                 // Left for the offline path comparison. The harness removes it.
                 state.gcode.copyTo(java.io.File(context.cacheDir, "slice-fixture$name.gcode"), true)
                 state.paths!!.copyTo(java.io.File(context.cacheDir, "slice-fixture$name.paths"), true)
+                export.convert(context, project, export.choice!!, option.plate, context.cacheDir).file
+                    .renameTo(java.io.File(context.cacheDir, "slice-fixture$name-copy.3mf"))
                 val loading = SystemClock.uptimeMillis()
                 val paths = LayerPaths.open(state.paths)
                 val shell = paths.shell()
@@ -281,8 +283,49 @@ class SliceTest : InstrumentationTestCase() {
                 instrumentation.sendStatus(2, android.os.Bundle().apply {
                     putString("stream", "\n$loaded\nTurned ${line(turned)} ms=${SystemClock.uptimeMillis() - began}\n")
                 })
-                assertEquals(export.choice!!.used.map { it - 1 }.toSet(), turned.tools)
+                // Orca writes no tool command when only Tool 1 prints. OpenCreator then starts with that tool.
+                assertEquals(export.choice!!.used.map { it - 1 }.toSet(), turned.tools.ifEmpty { setOf(0) })
+                assertTrue(state.printable)
+                val saved = Downloads.save(context, "Footsy-test-${SystemClock.uptimeMillis()}.gcode", state.gcode, state.check)
+                try {
+                    val shown = context.contentResolver.query(saved, arrayOf(MediaStore.MediaColumns.DISPLAY_NAME, MediaStore.MediaColumns.SIZE), null, null, null)!!
+                        .use { it.moveToFirst(); it.getString(0) to it.getLong(1) }
+                    assertTrue(shown.first, shown.first.endsWith(".gcode"))
+                    assertEquals(state.gcode.length(), shown.second)
+                } finally { context.contentResolver.delete(saved, null, null) }
             }
+        }
+    }
+
+    /** Presses the real button. Opens the app, so it only runs with a staged model. */
+    fun testSaveButton() {
+        val staged = java.io.File(context.cacheDir, "slice-fixture.3mf")
+        if (!SliceEngine.available(context) || !staged.exists()) return
+        withUri({ out -> staged.inputStream().use { it.copyTo(out) } }) { project, export ->
+            instrumentation.runOnMainSync { begin(project, export, export.choice!!) }
+            val done = await(300) as SliceJobs.Done
+            val screen = launchActivity(context.packageName, MainActivity::class.java, null)
+            try {
+                lateinit var panel: SlicePanel
+                fun texts() = (0 until panel.childCount).mapNotNull { (panel.getChildAt(it) as? android.widget.TextView)?.text?.toString() }
+                instrumentation.runOnMainSync { panel = SlicePanel(screen, project, export); screen.setContentView(panel) }
+                instrumentation.runOnMainSync {
+                    assertTrue(texts().toString(), texts().any { it.startsWith("Safety check passed") })
+                    (0 until panel.childCount).map { panel.getChildAt(it) }.filterIsInstance<android.widget.Button>()
+                        .single { it.text == context.getString(R.string.save_slice) }.performClick()
+                }
+                val end = SystemClock.uptimeMillis() + 20000
+                while (done.saved == null && SystemClock.uptimeMillis() < end) SystemClock.sleep(50)
+                instrumentation.waitForIdleSync()
+                val name = requireNotNull(done.saved)
+                instrumentation.runOnMainSync {
+                    assertTrue(texts().toString(), texts().any { it.endsWith(name) })
+                    assertFalse(texts().contains(context.getString(R.string.save_slice)))
+                }
+                instrumentation.sendStatus(2, android.os.Bundle().apply { putString("stream", "\n" + texts().joinToString("\n") + "\n") })
+                assertEquals(1, context.contentResolver.delete(MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+                    MediaStore.MediaColumns.DISPLAY_NAME + "=?", arrayOf(name)))
+            } finally { instrumentation.runOnMainSync { screen.finish() } }
         }
     }
 }
