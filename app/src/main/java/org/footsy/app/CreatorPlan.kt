@@ -194,14 +194,23 @@ internal class CreatorPlan(val project: Project, used: Set<Int>, choice: ToolCho
         list("print_compatible_printers", listOf(config["printer_settings_id"].asString))
         list("inherits_group", List(n+2) { "" })
         config.addProperty("enable_prime_tower", flag(physical.size > 1))
-        val positions = project.plates.map { tower(it, config, notes) }
+        // Thin layers need more tower. A wider one is less deep and can fit where the usual shape does not.
+        val width = config["prime_tower_width"]?.asDouble ?: 0.0
+        var full: TowerSpace? = null
+        val positions = (listOf(width) + WIDER.filter { it > width && physical.size > 1 }).firstNotNullOfOrNull { wide ->
+            if (wide != width) config.addProperty("prime_tower_width", "%.0f".format(java.util.Locale.ROOT, wide))
+            val moved = mutableSetOf<String>()
+            try { project.plates.map { tower(it, config, moved) }.also { notes.addAll(moved) } }
+            catch (e: TowerSpace) { full = full ?: e; null }
+        } ?: throw full!!
+        if (width != 0.0 && config["prime_tower_width"].asDouble != width) notes.add("Made the prime tower wider to fit.")
         list("wipe_tower_x", positions.map { it.first.toString() })
         list("wipe_tower_y", positions.map { it.second.toString() })
         config.addProperty("wipe_tower_rotation_angle", "0")
         val changed = config.keySet().filter { config[it] != original[it] }.sorted()
         val fil = changed.filter { it.startsWith("filament_") &&
             (!material.has(it) || it == "filament_settings_id") }
-        val process = changed.filter { it in ProcessRules.keys || it in setOf("wipe_tower_x","wipe_tower_y") ||
+        val process = changed.filter { it in ProcessRules.keys || it in setOf("wipe_tower_x","wipe_tower_y","prime_tower_width") ||
             it in setOf("enable_mixed_color_sublayer","enable_prime_tower","flush_volumes_matrix") }
         list("different_settings_to_system", listOf(process.joinToString(";")) +
             List(n) { i -> fil.filter { key ->
@@ -246,6 +255,8 @@ internal class CreatorPlan(val project: Project, used: Set<Int>, choice: ToolCho
         notes.add("Moved tower on plate ${plate.number}")
         return best
     }
+
+    private companion object { val WIDER = listOf(35.0, 45.0, 60.0) }
 
     /** Orca's minimum tower depth for a height, from WipeTower::min_depth_per_height. */
     private fun stableDepth(height: Double): Double {

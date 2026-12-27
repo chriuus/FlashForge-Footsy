@@ -53,6 +53,29 @@ internal data class ToolChoice(val spools: Map<Int, String>, val blends: Map<Int
             blends = blends.mapValues { (_, b) -> Blend(b.parts.mapKeys { turn(it.key) }) })
     }
 
+    /**
+     * Put each spool on the tool that already holds that color. Files list their colors in any order,
+     * so this decides which spools stay on the printer. Spools without a match fill the other tools.
+     */
+    fun arrange(loaded: Map<Int, String>): ToolChoice {
+        val here = spools.keys.sorted()
+        val labs = loaded.mapValues { Mixer.lab(it.value) }
+        fun cost(from: Int, to: Int) = labs[to]?.let { Mixer.gap(Mixer.lab(spools.getValue(from)), it, 1.0).coerceAtMost(NEAR) }
+            ?: (NEAR * .99) // An empty tool is a slightly better place for a new spool than a used one.
+        var best = Double.MAX_VALUE
+        var order = here
+        fun place(at: Int, taken: List<Int>, sum: Double) {
+            if (sum >= best - 1e-9) return
+            if (at == here.size) { best = sum; order = taken; return }
+            // Its present tool first, so nothing moves without a reason.
+            for (to in listOf(here[at]) + (1..4).filter { it != here[at] }) if (to !in taken) place(at + 1, taken + to, sum + cost(here[at], to))
+        }
+        place(0, emptyList(), 0.0)
+        val turn = here.zip(order).toMap()
+        return copy(spools = spools.mapKeys { turn.getValue(it.key) },
+            blends = blends.mapValues { (_, b) -> Blend(b.parts.mapKeys { turn.getValue(it.key) }) })
+    }
+
     /** The row as it will print, including mixes the author made from these colors. */
     fun printed(row: ColorRow, rows: List<ColorRow>): Printed {
         val recipe = row.recipe
@@ -77,8 +100,24 @@ internal data class ToolChoice(val spools: Map<Int, String>, val blends: Map<Int
         /** Layer heights the Creator 5 profile allows for a 0.4 mm nozzle. */
         const val LOWEST = .08
         const val HIGHEST = .28
-        /** A mix adds tool changes, so it has to look clearly better than a plain spool. */
-        private const val EFFORT = .002
+        /** Closer than SAME is the same spool to the eye. Closer than NEAR is the same kind of color, such as two reds. */
+        private const val SAME = .002
+        private const val NEAR = .02
+        fun same(a: String, b: String) = apart(a, b) < SAME
+        fun near(a: String, b: String) = apart(a, b) < NEAR
+        private fun apart(a: String, b: String) = Mixer.gap(Mixer.lab(a), Mixer.lab(b), 1.0)
+
+        /**
+         * A mix adds tool changes, so it has to look better than a plain spool. Gray needs a clearer gain,
+         * because a small error in the estimate already shows there as a tint.
+         */
+        private const val EFFORT = .0005
+        private const val TINT = .0015
+        /** Colors at least this different in the file should not come out the same. */
+        private const val APART = .02
+        /** A spool the model does not contain has to earn its place. */
+        private const val OUTSIDE = .1
+        private const val FINALISTS = 25
         val HEIGHTS = listOf(.08, .12, .16, .2, .24, .28)
         private val COLOR = Regex("#[0-9A-Fa-f]{6}([0-9A-Fa-f]{2})?")
         /** Common spool colors for mixing. */
@@ -91,15 +130,15 @@ internal data class ToolChoice(val spools: Map<Int, String>, val blends: Map<Int
         /** Longest pattern before layers stop blending and start to look like stripes. */
         internal fun longest(height: Double) = (1.2 / height).roundToInt().coerceIn(2, 5)
 
-        /** Every sensible pattern of these tools: two of up to five layers, three of up to four. */
+        /** Every sensible pattern of these tools: of two or three, up to five layers long. */
         internal fun patterns(tools: List<Int>, height: Double): List<Blend> {
             val most = longest(height)
             val out = mutableListOf<Blend>()
             for (i in tools.indices) for (j in i + 1 until tools.size) {
                 for (a in 1 until most) for (b in 1..most - a) if (a == 1 || b == 1 || (a + b) % 2 == 1)
                     if (a != b || a == 1) out.add(Blend(mapOf(tools[i] to a, tools[j] to b)))
-                if (most >= 3) for (k in j + 1 until tools.size) for (extra in if (most >= 4) -1..2 else -1..-1)
-                    out.add(Blend(listOf(i, j, k).withIndex().associate { (n, at) -> tools[at] to if (n == extra) 2 else 1 }))
+                for (k in j + 1 until tools.size) for (a in 1..most - 2) for (b in 1..most - 1 - a) for (c in 1..most - a - b)
+                    out.add(Blend(mapOf(tools[i] to a, tools[j] to b, tools[k] to c)))
             }
             return out
         }
@@ -114,7 +153,7 @@ internal data class ToolChoice(val spools: Map<Int, String>, val blends: Map<Int
             if (blend.tool != null) return gap(look)
             val single = blend.parts.entries.sumOf { (tool, layers) -> gap(spools.getValue(tool)) * layers } / blend.cycle
             val contrast = blend.parts.entries.sumOf { (tool, layers) -> Mixer.gap(look, spools.getValue(tool), 1.0) * layers } / blend.cycle
-            return (1 - flat) * gap(look) + flat * single + (.002 + .02 * contrast) * blend.cycle * height + EFFORT
+            return (1 - flat) * gap(look) + flat * single + (.002 + .02 * contrast) * blend.cycle * height + EFFORT + TINT * (1 - Mixer.strength(target))
         }
 
         /** Ways to print one color with these spools, best first. */
@@ -126,58 +165,117 @@ internal data class ToolChoice(val spools: Map<Int, String>, val blends: Map<Int
                 labs, area?.flat ?: 0.0, height) }
         }
 
+        /** Share of the visible surface. Small details still count, or a tiny eye could disappear. */
+        private fun weights(colors: List<ColorRow>, areas: Map<Int, Area>): DoubleArray {
+            val whole = areas.values.sumOf { it.size }.coerceAtLeast(1e-9)
+            return DoubleArray(colors.size) { (areas[colors[it].id]?.size ?: 0.0) / whole + .02 }
+        }
+
         /** Best print for every color with these spools. [plain] colors belong to a gradient and cannot be a mix. */
         fun fit(colors: List<ColorRow>, spools: Map<Int, String>, areas: Map<Int, Area>, height: Double,
-                plain: Set<Int> = emptySet(), mix: Boolean = true) =
-            ToolChoice(spools, colors.associate { it.id to ranked(it.hex, spools, areas[it.id], height, mix && it.id !in plain).first() })
+                plain: Set<Int> = emptySet(), mix: Boolean = true) = settle(colors, spools, areas, height, plain, mix).first
 
         /**
-         * Load the four source colors that recreate the whole model best, weighted by visible surface.
-         * Every set of four is compared, so the result does not depend on the color order.
+         * Start with the closest print of every color. Then move colors apart that differ in the file but
+         * would look the same, for example green and yellow, as long as that costs less than it gains.
+         */
+        private fun settle(colors: List<ColorRow>, spools: Map<Int, String>, areas: Map<Int, Area>, height: Double,
+                           plain: Set<Int>, mix: Boolean): Pair<ToolChoice, Double> {
+            val n = colors.size
+            val weight = weights(colors, areas)
+            val own = spools.mapValues { Mixer.lab(it.value) }
+            val options = spools.keys.sorted().map(Blend::of) + if (mix) patterns(spools.keys.sorted(), height) else emptyList()
+            val looks = options.map { b -> b.tool?.let(own::getValue) ?: Mixer.lab(Mixer.mix(b.parts.map { spools.getValue(it.key) to it.value })) }
+            val labs = colors.map { Mixer.lab(it.hex) }
+            val costs = Array(n) { c -> DoubleArray(options.size) { o ->
+                if (options[o].tool == null && colors[c].id in plain) 1e9
+                else weight[c] * cost(labs[c], options[o], looks[o], own, areas[colors[c].id]?.flat ?: 0.0, height) } }
+            val pick = IntArray(n) { c -> costs[c].indices.minBy { costs[c][it] } }
+            val room = Array(n) { a -> DoubleArray(n) { b -> minOf(Mixer.gap(labs[a], labs[b], 1.0), APART) } }
+            fun clash(c: Int, option: Int): Double {
+                if (!mix) return 0.0
+                var sum = 0.0
+                for (other in 0 until n) if (other != c && room[c][other] > 0) {
+                    val short = room[c][other] - if (pick[other] == option) 0.0 else Mixer.gap(looks[option], looks[pick[other]], 1.0)
+                    if (short > 0) sum += minOf(weight[c], weight[other]) * short
+                }
+                return sum
+            }
+            if (mix) for (round in 1..4) {
+                var moved = false
+                for (c in 0 until n) {
+                    var best = costs[c][pick[c]] + clash(c, pick[c]) - 1e-12
+                    for (o in options.indices) if (costs[c][o] < best) {
+                        val total = costs[c][o] + clash(c, o)
+                        if (total < best) { best = total; pick[c] = o; moved = true }
+                    }
+                }
+                if (!moved) break
+            }
+            val score = (0 until n).sumOf { costs[it][pick[it]] + clash(it, pick[it]) / 2 }
+            return ToolChoice(spools, colors.indices.associate { colors[it].id to options[pick[it]] }) to score
+        }
+
+        /**
+         * Load the four spools that recreate the whole model best, weighted by visible surface. They come
+         * from [pool], or from the model's own colors. Every set of four is compared, so the result does
+         * not depend on the color order.
          */
         fun suggest(colors: List<ColorRow>, areas: Map<Int, Area>, height: Double, plain: Set<Int> = emptySet(),
-                    mix: Boolean = true): ToolChoice {
-            if (colors.size <= 4) return direct(colors)
-            require(colors.size <= MOST)
+                    mix: Boolean = true, pool: List<String>? = null): ToolChoice {
+            if (pool == null && colors.size <= 4) return direct(colors)
+            val from = pool?.map { it.take(7).uppercase(java.util.Locale.ROOT) }?.distinct() ?: colors.map { it.hex }
+            require(colors.size <= MOST && from.size in 1..MOST + 16)
+            if (from.size <= 4) return fit(colors, from.withIndex().associate { (i, hex) -> i + 1 to hex }, areas, height, plain, mix)
             val n = colors.size
+            val m = from.size
             val labs = colors.map { Mixer.lab(it.hex) }
-            val whole = areas.values.sumOf { it.size }.coerceAtLeast(1e-9)
-            // Small details still count, or a tiny eye could disappear.
-            val weight = DoubleArray(n) { (areas[colors[it].id]?.size ?: 0.0) / whole + .02 }
+            val sources = from.map(Mixer::lab)
+            val weight = weights(colors, areas)
+            val outside = BooleanArray(m) { at -> pool != null && colors.none { it.hex.take(7).equals(from[at], true) } }
             /** The best cost per color for one subset of spools. */
             fun costs(at: List<Int>): DoubleArray {
-                val spools = at.indices.associate { it + 1 to colors[at[it]].hex }
-                val own = at.indices.associate { it + 1 to labs[at[it]] }
+                val spools = at.indices.associate { it + 1 to from[at[it]] }
+                val own = at.indices.associate { it + 1 to sources[at[it]] }
                 val options = if (at.size == 1) listOf(Blend.of(1)) else
                     patterns(spools.keys.toList(), height).filter { it.parts.size == at.size }
                 val out = DoubleArray(n) { Double.MAX_VALUE }
                 for (b in options) {
-                    val look = if (at.size == 1) labs[at[0]] else Mixer.lab(Mixer.mix(b.parts.map { spools.getValue(it.key) to it.value }))
+                    val look = if (at.size == 1) sources[at[0]] else Mixer.lab(Mixer.mix(b.parts.map { spools.getValue(it.key) to it.value }))
                     for (c in 0 until n) if (at.size == 1 || colors[c].id !in plain)
                         out[c] = minOf(out[c], weight[c] * cost(labs[c], b, look, own, areas[colors[c].id]?.flat ?: 0.0, height))
                 }
                 return out
             }
             val none = DoubleArray(n) { Double.MAX_VALUE }
-            val one = Array(n) { costs(listOf(it)) }
-            val two = Array(n) { a -> Array(n) { b -> if (mix && b > a) costs(listOf(a, b)) else none } }
-            val three = Array(n) { a -> Array(n) { b -> Array(n) { c -> if (mix && a < b && b < c) costs(listOf(a, b, c)) else none } } }
-            var best = Double.MAX_VALUE
-            var kept = listOf(0, 1, 2, 3)
-            for (a in 0 until n) for (b in a + 1 until n) for (c in b + 1 until n) {
+            val one = Array(m) { costs(listOf(it)) }
+            val two = Array(m) { a -> Array(m) { b -> if (mix && b > a) costs(listOf(a, b)) else none } }
+            val three = Array(m) { a -> Array(m) { b -> Array(m) { c -> if (mix && a < b && b < c) costs(listOf(a, b, c)) else none } } }
+            // Colors are independent here, which makes it fast. The finalists are then compared in full.
+            val finalists = java.util.PriorityQueue<Pair<Double, List<Int>>>(compareByDescending { it.first })
+            fun price(set: List<Int>) = 1 + OUTSIDE * set.count { outside[it] }
+            for (a in 0 until m) for (b in a + 1 until m) for (c in b + 1 until m) {
                 val base = DoubleArray(n) { minOf(minOf(one[a][it], one[b][it], one[c][it]),
                     minOf(two[a][b][it], two[a][c][it], two[b][c][it]), three[a][b][c][it]) }
-                for (d in c + 1 until n) {
+                for (d in c + 1 until m) {
                     var sum = 0.0
+                    val set = listOf(a, b, c, d)
+                    val limit = if (finalists.size < FINALISTS) Double.MAX_VALUE else finalists.peek()!!.first / price(set)
                     for (i in 0 until n) {
                         sum += minOf(minOf(base[i], one[d][i], two[a][d][i]), minOf(two[b][d][i], two[c][d][i]),
                             minOf(three[a][b][d][i], three[a][c][d][i], three[b][c][d][i]))
-                        if (sum >= best) break
+                        if (sum >= limit) break
                     }
-                    if (sum < best) { best = sum; kept = listOf(a, b, c, d) }
+                    if (sum < limit) {
+                        if (finalists.size == FINALISTS) finalists.poll()
+                        finalists.add(sum * price(set) to set)
+                    }
                 }
             }
-            return fit(colors, kept.withIndex().associate { (i, at) -> i + 1 to colors[at].hex }, areas, height, plain, mix)
+            return finalists.sortedBy { it.first }.map { (_, set) ->
+                val (choice, score) = settle(colors, set.withIndex().associate { (i, at) -> i + 1 to from[at] }, areas, height, plain, mix)
+                choice to score * price(set)
+            }.minBy { it.second }.first
         }
 
         /** Visible surface per physical color. Mixes count toward their components. */
@@ -281,10 +379,13 @@ internal object Mixer {
      * The weights were searched so that ToolChoiceTest passes with some margin.
      */
     fun gap(target: DoubleArray, other: DoubleArray, tint: Double = 4.0): Double {
-        val strength = (sqrt(target[1].pow(2) + target[2].pow(2)) / .08).coerceAtMost(1.0)
+        val strength = strength(target)
         return .4 * (light(other[0]) - light(target[0])).pow(2) +
             ((other[1] - target[1]).pow(2) + (other[2] - target[2]).pow(2)) * (tint - (tint - 1) * strength)
     }
+    /** From 0 for gray to 1 for a clear color. */
+    fun strength(lab: DoubleArray) = (sqrt(lab[1].pow(2) + lab[2].pow(2)) / .08).coerceAtMost(1.0)
+
     /**
      * OKLab exaggerates steps between dark colors. This is its author's correction. Even black
      * plastic reflects some light, so nothing printed is darker than about #1A1A1A.

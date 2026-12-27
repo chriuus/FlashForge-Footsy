@@ -145,6 +145,7 @@ class MainActivity : Activity() {
                     body.removeAllViews()
                     if (result != null) {
                         conversion = result.second
+                        result.second?.let { export -> loaded()?.let { spools -> export.options.forEach { it.arrange(spools) } } }
                         render(result.first)
                         if (result.first.plates.isNotEmpty()) showPlate(result.first)
                     }
@@ -242,6 +243,7 @@ class MainActivity : Activity() {
         val spools = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
         val tuning = LinearLayout(context)
         addView(spools)
+        val mapped = label("",14)
         addView(tuning,LinearLayout.LayoutParams(-1,-2).apply { setMargins(0,dp(8),0,dp(8)) })
         addView(colors)
         val blended = label("",13)
@@ -267,14 +269,26 @@ class MainActivity : Activity() {
                 isAllCaps = false
                 setOnClickListener { run() }
             }.locks(),LinearLayout.LayoutParams(0,-2,1f))
-            tune("Spool sets") { chooseSet(export,change) }
-            tune("%.2f mm layers".format(choice.height ?: export.selected.height)) { chooseHeight(export,change) }
+            val here = loaded()
+            mapped.text = if (here == null) "Tap My printer to tell Footsy which spools are loaded. It then puts each color on the tool that already has it."
+                else {
+                    val (ready, rest) = choice.used.partition { tool -> here[tool]?.let { ToolChoice.same(it,choice.spools.getValue(tool)) } == true }
+                    val (near, need) = rest.partition { tool -> here[tool]?.let { ToolChoice.near(it,choice.spools.getValue(tool)) } == true }
+                    fun tools(list: List<Int>) = "Tool " + list.joinToString(", ")
+                    listOfNotNull(if (ready.isEmpty()) null else "Already on your printer: ${tools(ready)}.",
+                        if (near.isEmpty()) null else "Similar color on your printer: ${tools(near)}.",
+                        if (need.isEmpty()) null else "Load ${tools(need)}.").joinToString(" ")
+                }
+            tune("Spools") { chooseSet(export,change) }
+            tune("My printer") { printerSpools(export,change) }
+            tune("%.2f mm".format(choice.height ?: export.selected.height)) { chooseHeight(export,change) }
             colors.removeAllViews()
             for (row in export.slots) colors.addView(colorRow(export,row,change).locks(),
                 LinearLayout.LayoutParams(-1,-2).apply { bottomMargin = dp(6) })
             blended.visibility = if (choice.mixed.isEmpty()) View.GONE else View.VISIBLE
             blended.text = "Mixed colors alternate whole layers, so they blend on sides and slopes. Flat tops show one spool. " +
-                "Colors on screen are an estimate. Thinner layers blend better but take longer."
+                "Colors on screen are an estimate. " + if ((choice.height ?: export.selected.height) > .13)
+                    "At this layer height you may see stripes up close. 0.08 to 0.12 mm blends better but takes longer." else ""
         }
         fun lockColors(on: Boolean) { locked = on; refresh() }
         refresh()
@@ -391,7 +405,6 @@ class MainActivity : Activity() {
         val current = choice.spools[tool]
         fun load(hex: String?) {
             val spools = if (hex == null) choice.spools - tool else choice.spools + (tool to hex)
-            remember(spools)
             change(export.selected.fit(spools,choice.height))
         }
         val options = mutableListOf<Pair<CharSequence, () -> Unit>>()
@@ -399,22 +412,7 @@ class MainActivity : Activity() {
             options.add(dot(row.hex,"Load color #${row.id}") to { load(row.hex) })
         for ((name, hex) in ToolChoice.BASICS) if (choice.spools.values.none { it.equals(hex,true) })
             options.add(dot(hex,"Load $name") to { load(hex) })
-        options.add("Enter a color code" to {
-            val field = android.widget.EditText(this).apply {
-                setText(current?.take(7) ?: "#")
-                inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS
-                filters = arrayOf(android.text.InputFilter.LengthFilter(7))
-                setSelection(text.length)
-            }
-            android.app.AlertDialog.Builder(this).setTitle("Color of the spool on Tool $tool")
-                .setMessage("The code is often printed on the spool or its product page, for example #0086D6.")
-                .setView(field).setNegativeButton("Cancel",null).setPositiveButton("Load") { _, _ ->
-                    val hex = "#" + field.text.toString().trim().removePrefix("#")
-                    if (Regex("#[0-9A-Fa-f]{6}").matches(hex)) load(hex.uppercase(java.util.Locale.ROOT))
-                    else android.widget.Toast.makeText(this,"Use six digits or letters A to F after the #.",android.widget.Toast.LENGTH_LONG).show()
-                }.show()
-            Unit
-        })
+        options.add("Enter a color code" to { askColor(tool,current,::load) })
         for (other in 1..4) if (other != tool && (current != null || other in choice.spools))
             options.add("Swap with Tool $other" to { change(choice.swap(tool,other)) })
         if (current != null && choice.spools.size > 1) options.add("Leave Tool $tool empty" to { load(null) })
@@ -422,27 +420,83 @@ class MainActivity : Activity() {
             .setItems(options.map { it.first }.toTypedArray()) { _, i -> options[i].second() }.show()
     }
 
-    /** The last spools the user chose by hand, offered again for the next model. */
-    private fun remember(spools: Map<Int, String>) = getPreferences(MODE_PRIVATE).edit()
-        .putString("spools",spools.entries.joinToString(" ") { "${it.key}=${it.value}" }).apply()
-    private fun remembered() = runCatching {
-        getPreferences(MODE_PRIVATE).getString("spools",null)!!.split(' ').associate { it.substringBefore('=').toInt() to it.substringAfter('=') }
-            .also { spools -> require(spools.all { (t, hex) -> t in 1..4 && Regex("#[0-9A-Fa-f]{6}([0-9A-Fa-f]{2})?").matches(hex) }) }
+    private fun askColor(tool: Int, current: String?, done: (String) -> Unit) {
+        val field = android.widget.EditText(this).apply {
+            setText(current?.take(7) ?: "#")
+            inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS
+            filters = arrayOf(android.text.InputFilter.LengthFilter(7))
+            setSelection(text.length)
+        }
+        android.app.AlertDialog.Builder(this).setTitle("Color of the spool on Tool $tool")
+            .setMessage("The code is often printed on the spool or its product page, for example #0086D6.")
+            .setView(field).setNegativeButton("Cancel",null).setPositiveButton("OK") { _, _ ->
+                val hex = "#" + field.text.toString().trim().removePrefix("#")
+                if (Regex("#[0-9A-Fa-f]{6}").matches(hex)) done(hex.uppercase(java.util.Locale.ROOT))
+                else android.widget.Toast.makeText(this,"Use six digits or letters A to F after the #.",android.widget.Toast.LENGTH_LONG).show()
+            }.show()
+    }
+
+    /** What the user says is on the printer. Footsy does not read it from the printer yet. */
+    private fun saveLoaded(spools: Map<Int, String>) = getPreferences(MODE_PRIVATE).edit().remove("spools")
+        .putString("loaded",spools.entries.joinToString(" ") { "${it.key}=${it.value.take(7)}" }).apply()
+    private fun loaded(): Map<Int, String>? = runCatching {
+        getPreferences(MODE_PRIVATE).getString("loaded",null)!!.split(' ').associate { it.substringBefore('=').toInt() to it.substringAfter('=') }
+            .also { spools -> require(spools.all { (t, hex) -> t in 1..4 && Regex("#[0-9A-Fa-f]{6}").matches(hex) }) }
     }.getOrNull()
+
+    private fun printerSpools(export: CreatorExport, change: (ToolChoice) -> Unit) {
+        val here = loaded().orEmpty()
+        val choice = export.choice!!
+        /** Mapping again keeps the chosen colors and only moves them between tools. */
+        fun save(spools: Map<Int, String>) {
+            if (spools.isEmpty()) getPreferences(MODE_PRIVATE).edit().remove("loaded").apply() else saveLoaded(spools)
+            export.options.forEach { if (it !== export.selected && it.choice == it.suggested) it.arrange(spools) }
+            change(choice.arrange(spools))
+        }
+        val options = mutableListOf<Pair<CharSequence, () -> Unit>>()
+        for (tool in 1..4) options.add((here[tool]?.let { dot(it,"Tool $tool   $it") } ?: "Tool $tool   not set") to {
+            val picks = mutableListOf<Pair<CharSequence, () -> Unit>>()
+            for ((name, hex) in ToolChoice.BASICS + listOf("Red" to "#C12E1F", "Orange" to "#FF6A13", "Green" to "#00AE42", "Blue" to "#0A2989", "Purple" to "#5E43B7", "Gray" to "#8E9089"))
+                picks.add(dot(hex,name) to { save(here + (tool to hex)); printerSpools(export,change) })
+            picks.add("Enter a color code" to { askColor(tool,here[tool]) { save(here + (tool to it)); printerSpools(export,change) } })
+            if (tool in here) picks.add("Empty" to { save(here - tool); printerSpools(export,change) })
+            android.app.AlertDialog.Builder(this).setTitle("On Tool $tool now").setItems(picks.map { it.first }.toTypedArray()) { _, i -> picks[i].second() }.show()
+            Unit
+        })
+        options.add("Same as this plate shows" to { save(choice.spools) })
+        android.app.AlertDialog.Builder(this).setTitle("Spools on your printer")
+            .setItems(options.map { it.first }.toTypedArray()) { _, i -> options[i].second() }
+            .setNegativeButton("Close",null).apply {
+                if (here.isNotEmpty()) setPositiveButton("Print with these") { _, _ -> change(export.selected.fit(here,choice.height)) }
+            }.show()
+    }
 
     private fun chooseSet(export: CreatorExport, change: (ToolChoice) -> Unit) {
         val height = export.choice!!.height
         val option = export.selected
         val basics = ToolChoice.BASICS.toMap()
+        val here = loaded().orEmpty()
         fun set(vararg names: String) = names.withIndex().associate { (i, n) -> i + 1 to basics.getValue(n) }
         val own = option.suggested!!.spools
-        val sets = listOfNotNull("This model’s colors, with mixing" to { option.fit(own,height) },
+        val sets = listOfNotNull("Best color, from any spools" to { option.best((option.slots.map { it.hex } + basics.values + here.values),height) },
+            "This model’s colors, with mixing" to { option.fit(own,height) },
             "This model’s colors, no mixing" to { option.fit(own,height,false) },
+            here.takeIf { it.isNotEmpty() }?.let { "What’s on my printer" to { option.fit(it,height) } },
             "Cyan, magenta, yellow, black" to { option.fit(set("Cyan","Magenta","Yellow","Black"),height) },
-            "Cyan, magenta, yellow, white" to { option.fit(set("Cyan","Magenta","Yellow","White"),height) },
-            remembered()?.let { last -> "My last spools" to { option.fit(last,height) } })
-        android.app.AlertDialog.Builder(this).setTitle("Which spools are you loading?")
-            .setItems(sets.map { it.first }.toTypedArray()) { _, i -> change(sets[i].second()) }.show()
+            "Cyan, magenta, yellow, white" to { option.fit(set("Cyan","Magenta","Yellow","White"),height) })
+        android.app.AlertDialog.Builder(this).setTitle("Which spools do you want to use?")
+            .setItems(sets.map { it.first }.toTypedArray()) { _, i ->
+                // Comparing every set of four can take a moment for a model with many colors.
+                val wait = android.app.AlertDialog.Builder(this).setMessage("Matching colors…").setCancelable(false).show()
+                worker.execute {
+                    val next = runCatching { sets[i].second().arrange(here) }.getOrNull()
+                    runOnUiThread {
+                        if (isDestroyed || isFinishing) return@runOnUiThread
+                        wait.dismiss()
+                        if (next != null && export === conversion && export.selected === option) change(next)
+                    }
+                }
+            }.show()
     }
 
     private fun chooseHeight(export: CreatorExport, change: (ToolChoice) -> Unit) {
@@ -452,8 +506,9 @@ class MainActivity : Activity() {
         android.app.AlertDialog.Builder(this).setTitle("Layer height")
             .setItems(heights.map { h -> if (h == null) "%.2f mm, from the file".format(option.height) else
                 "%.2f mm".format(h) + if (h < option.height) ", about %.1f× the layers".format(option.height/h) else "" }.toTypedArray()) { _, i ->
-                // A choice made by hand stays. Only the longest useful pattern depends on the height.
-                change(choice.copy(height = heights[i])) }.show()
+                // A choice made by hand stays. Automatic mixes are matched again, since thin layers allow longer patterns.
+                val auto = choice == option.fit(choice.spools,choice.height)
+                change(if (auto) option.fit(choice.spools,heights[i]) else choice.copy(height = heights[i])) }.show()
     }
 
     private var layers: LayerScreen? = null

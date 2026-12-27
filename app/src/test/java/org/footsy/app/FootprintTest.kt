@@ -47,6 +47,21 @@ class FootprintTest {
         assertTrue("$x $y", x > 72 && y > 72 && x + 28 < 249 && y + 26 < 249)
     }
 
+    /** At thin layers the usual tower is too deep for this strip, and a wider one fits. */
+    @Test fun thinLayersCanUseAWiderTower() {
+        val project = Project((1..4).map { ColorRow(it, "#112233", "PLA", null) }, false, Layout(),
+            listOf(Plate(1, listOf(block(5, 80, 250, 250, 50f)), null)))
+        val thin = target.deepCopy().apply { getAsJsonObject("base").addProperty("layer_height", "0.08") }
+        val notes = mutableSetOf<String>()
+        val config = CreatorPlan(project, (1..4).toSet()).configure(thin, JsonParser.parseString("{}").asJsonObject, notes)
+        val width = config["prime_tower_width"].asDouble
+        assertTrue("$width", width > 28 && width <= 60)
+        assertTrue(notes.any { "wider" in it })
+        assertTrue("prime_tower_width" in config["different_settings_to_system"].asJsonArray[0].asString)
+        val usual = CreatorPlan(project, (1..4).toSet()).configure(target, JsonParser.parseString("{}").asJsonObject, mutableSetOf())
+        assertEquals("28", usual["prime_tower_width"].asString)
+    }
+
     @Test fun fullPlateIsRefused() {
         val error = assertThrows(IllegalArgumentException::class.java) { place(block(5, 5, 250, 250, 50f)) }
         assertTrue(error.message!!.contains("prime tower"))

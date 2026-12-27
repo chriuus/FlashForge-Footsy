@@ -22,7 +22,16 @@ internal class CreatorExport private constructor(
                  /** Layer height of the file, and the colors that a gradient needs unmixed. */
                  val height: Double = .2, val plain: Set<Int> = emptySet()) {
         /** Footsy's own suggestion, before any change by hand. */
-        val suggested = choice
+        var suggested = choice
+            private set
+        /** Follow the spools on the printer instead of the order of the file. */
+        fun arrange(loaded: Map<Int, String>) {
+            suggested = suggested?.arrange(loaded)
+            choice = suggested
+        }
+        /** The four of these spools that recreate the selection best. */
+        fun best(pool: List<String>, layer: Double?) =
+            ToolChoice.suggest(slots, areas, layer ?: height, plain, pool = pool).copy(height = layer)
         /** Match every color again, after a change to the spools or the layer height. */
         fun fit(spools: Map<Int, String>, layer: Double?, mix: Boolean = true) =
             ToolChoice.fit(slots, spools, areas, layer ?: height, plain, mix).copy(height = layer)

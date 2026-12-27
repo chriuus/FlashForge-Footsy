@@ -44,8 +44,16 @@ class ToolChoiceTest {
         assertTrue(choice.mixed.isNotEmpty())
         // Shares from a real painted model that is mostly dark gray. A little white must not cost it red and yellow.
         val painted = ToolChoice.suggest(colors, areas(72.3, 4.3, .6, 4.8, 6.0, 1.3, 3.4, 1.2), .3)
-        assertEquals(setOf("#3A3A3A", "#FFFF00", "#6A00D5", "#FF0000"), painted.spools.values.toSet())
-        assertTrue(painted.mixed.containsAll(listOf(6, 7)))
+        // Purple can be mixed from red and blue, but blue cannot be mixed from red and purple.
+        assertEquals(setOf("#3A3A3A", "#FFFF00", "#0000FF", "#FF0000"), painted.spools.values.toSet())
+        assertEquals(listOf(3, 4, 6, 7), painted.mixed)
+        for (pool in listOf(null, colors.map { it.hex } + ToolChoice.BASICS.map { it.second })) for (height in listOf(.08, .2, .3)) {
+            val any = ToolChoice.suggest(colors, areas(72.3, 4.3, .6, 4.8, 6.0, 1.3, 3.4, 1.2), height, pool = pool)
+            println("MASK $height ${pool != null} ${any.spools.values} ${any.blends.values.map(any::look)}")
+            // All eight stay different from each other.
+            val looks = any.blends.values.map { Mixer.lab(any.look(it)) }
+            for (a in looks.indices) for (b in 0 until a) assertTrue(Mixer.gap(looks[a], looks[b], 1.0) > .004)
+        }
         fun error(c: ToolChoice) = colors.sumOf { row ->
             val a = Mixer.lab(row.hex); val b = Mixer.lab(c.look(c.blends.getValue(row.id)))
             (0..2).sumOf { (a[it] - b[it]) * (a[it] - b[it]) } }
@@ -60,6 +68,41 @@ class ToolChoiceTest {
         assertNotEquals(3, ToolChoice.ranked("#FFFFFF", basics, null, .3).first().tool)
         // A flat top would show plain layers, so mixing is not suggested there.
         assertNotNull(ToolChoice.ranked("#FF8000", spools, Area(9.0, 1.0), .3).first().tool)
+    }
+
+    /** Files list the same colors in any order. The tools must follow the printer, not the file. */
+    @Test fun colorsFollowTheSpoolsOnThePrinter() {
+        val printer = mapOf(1 to "#1A1A1A", 2 to "#F4EE2A", 3 to "#FFFFFF", 4 to "#C12E1F")
+        val hex = listOf("#FFFFFF", "#D02A20", "#000000", "#FFF000")
+        fun orders(left: List<String>): List<List<String>> = if (left.isEmpty()) listOf(emptyList()) else
+            left.flatMap { first -> orders(left - first).map { listOf(first) + it } }
+        for (order in orders(hex)) {
+            val rows = rows(*order.toTypedArray())
+            val choice = ToolChoice.suggest(rows, emptyMap(), .2).arrange(printer)
+            assertEquals(mapOf(1 to "#000000", 2 to "#FFF000", 3 to "#FFFFFF", 4 to "#D02A20"), choice.spools)
+            // Every color still prints as itself.
+            assertTrue(choice.changed(rows).isEmpty())
+        }
+        // Mixes move with their spools, and a color the printer lacks takes a free tool.
+        val mixed = ToolChoice(mapOf(1 to "#FF0000", 2 to "#FFFF00", 3 to "#0086D6"),
+            mapOf(1 to Blend(mapOf(1 to 1, 2 to 2)), 2 to Blend.of(3)))
+        val moved = mixed.arrange(printer - 1)
+        assertEquals("#FFFF00", moved.spools[2])
+        assertEquals("#0086D6", moved.spools[1])
+        assertEquals(2, moved.blends.getValue(1).parts[2])
+        assertEquals(mixed.look(mixed.blends.getValue(1)), moved.look(moved.blends.getValue(1)))
+        assertEquals(mixed, mixed.arrange(emptyMap()))
+    }
+
+    @Test fun bestSetCanUseSpoolsTheModelLacks() {
+        val colors = rows("#00A0A0", "#209050", "#4060C0", "#A040A0", "#E05060", "#E09030", "#90B030")
+        val own = ToolChoice.suggest(colors, emptyMap(), .08)
+        val any = ToolChoice.suggest(colors, emptyMap(), .08, pool = colors.map { it.hex } + ToolChoice.BASICS.map { it.second })
+        fun error(c: ToolChoice) = colors.sumOf { Mixer.gap(Mixer.lab(it.hex), Mixer.lab(c.look(c.blends.getValue(it.id)))) }
+        assertTrue("${error(any)} ${error(own)}", error(any) <= error(own) * 1.05)
+        assertEquals(4, any.spools.size)
+        val few = rows("#FF8000", "#00FF00")
+        assertEquals(2, ToolChoice.suggest(few, emptyMap(), .2, pool = listOf("#FF0000", "#FFFF00", "#0086D6")).mixed.size)
     }
 
     @Test fun patternsStayShortOnThickLayers() {

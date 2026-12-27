@@ -20,7 +20,7 @@ The plate lists source slots referenced by the visible mesh, including recipe de
 
 With the local engine, **Slice plate** appears below the save button. It converts the selected plate, runs Orca in a separate process with progress and **Cancel slicing**, and reports time, layers, filament per tool, tool selections and warnings. The sliced file stays private to the app. **View layers** shows Orca’s extrusion paths in 3D or one layer at a time, by tool color or line type. There is no G-code export or printing yet.
 
-When a plate needs more than four colors, Footsy suggests four spools that recreate it best. Other colors are mixed by alternating layers, or combined with a similar color. The 3D view shows the estimated result. Tap a spool or a color to change it, or load spools the model does not contain, such as cyan, magenta, yellow and black. Combined colors are written as one filament, so they need no tool change between them. A thinner layer height blends mixes better. See [conversion setup and limitations](docs/CONVERSION.md).
+When a plate needs more than four colors, Footsy suggests four spools that recreate it best. Other colors are mixed by alternating layers, or combined with a similar color. The 3D view shows the estimated result. Tap a spool or a color to change it, or load spools the model does not contain, such as cyan, magenta, yellow and black. Combined colors are written as one filament, so they need no tool change between them. A thinner layer height blends mixes better. Files list their colors in any order, so tell Footsy once which spools are on your printer (**My printer**) and it puts each color on the tool that already has it. See [conversion setup and limitations](docs/CONVERSION.md).
 
 ## Roadmap
 
