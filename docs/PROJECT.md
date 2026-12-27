@@ -6,6 +6,7 @@ Keep this file current when a product decision changes. Move implemented feature
 
 | Decision | User experience and reason |
 | --- | --- |
+| Orca on Android | Build on OrcaStudio Android and upstream OrcaSlicer. Orca owns slicing, placement geometry and actual toolpaths. Use the current inspector to check imports against Orca. Keep the UI replaceable and compare renderers on the same devices. Section and wall estimates are frozen experiments. |
 | Standalone Android | The phone imports, converts, slices, previews and controls the job. Benchmark on a recent high-performance Android device. A PC is optional infrastructure for secure remote access. Desktop slicing stays on hold until we measure real performance. |
 | Creator family first | Support the standard OpenCreator Creator 5 with four 0.4 mm tools first. Verify the Pro independently, including its chamber controls. Keep the printer interface extensible for other Klipper machines. |
 | Simple and Advanced | Simple mode starts from the author's profile, shows changes and offers a short route to the preview. Advanced exposes compatible Orca process, filament, placement and purge controls progressively. Both modes use one project and the same checks. |
@@ -28,6 +29,8 @@ Keep this file current when a product decision changes. Move implemented feature
 Plan for an authenticated private route, such as a VPN through an existing home server. Keep the same phone-side slicing path. Validate the actual connection, camera and authorization separately. Never publish an open Moonraker endpoint. Fetch camera and printer status before remote approval. A lost connection after upload requires reconciliation with the printer before offering another start. A notification never authorizes changing a job.
 
 ## Open questions
+
+- Which OrcaStudio scene controls and renderer give the best interaction latency, memory use and mixed-color fidelity? Compare the same painted plates before replacing the viewer.
 
 - Can the Android engine reproduce the desktop gradient and sublayer toolpaths within usable memory and time?
 - Which exact OpenCreator releases support the required inventory edits, lane mapping and Notower options on each model?

@@ -2,14 +2,23 @@
 
 ## Decision
 
-Keep the working preview independent of the slicer. No third-party slicer app, binary, networking layer or plugin loader has been integrated. The [desktop comparison baseline](https://github.com/OrcaSlicer/OrcaSlicer/tree/74449c731fb5ebcbb13dd950aa2016feef83a76c) is OrcaSlicer 2.5.4. Its PrintConfig defines physical and mixed rows, gradient range, curve, per-part mode and mixed sublayers. The preview decoder follows the reverse traversal and child ordering in [TriangleSelector](https://github.com/OrcaSlicer/OrcaSlicer/blob/74449c731fb5ebcbb13dd950aa2016feef83a76c/src/libslic3r/TriangleSelector.cpp#L1404).
+Use OrcaStudio Android's port of upstream OrcaSlicer. All slicing and G-code generation belong to Orca. Stop development of the standalone section and wall estimates. Retain the inspector and preview as regression tools during migration. The [desktop comparison baseline](https://github.com/OrcaSlicer/OrcaSlicer/tree/74449c731fb5ebcbb13dd950aa2016feef83a76c) is OrcaSlicer 2.5.4. Its PrintConfig defines physical and mixed rows, gradient range, curve, per-part mode and mixed sublayers. The preview decoder follows the reverse traversal and child ordering in [TriangleSelector](https://github.com/OrcaSlicer/OrcaSlicer/blob/74449c731fb5ebcbb13dd950aa2016feef83a76c/src/libslic3r/TriangleSelector.cpp#L1404).
 
-## Reproducibility findings
+## Integration plan
+
+1. Use the [ARM64 experiment](../engine/README.md) to verify the complete Orca slicing pipeline with a fixed cube. Keep its test-only settings entry point separate from the picker.
+2. Convert a sanitized 3MF to an Orca model with original full-precision geometry, transforms, modifiers, instances, plates and paint. Use the desktop converter's trusted profile boundaries. Compare physical rows and every virtual recipe against the existing parser after import, printer selection and edits. Stop on loss of ratios, direction, curve, per-part range or sublayers.
+3. Adapt [OrcaScene](https://github.com/BaIanced/OrcaStudio-Android/blob/f2dde7a946cf365bfc9025271c19ce50438d6ae4/android/core/jni/OrcaScene.cpp) for transforms, arrangement, tower and plate selection. Share a single Orca scene across Simple and Advanced. Invalidate previous slice results on any edit. Treat rendered meshes as display data only. Benchmark rotation latency, memory and color fidelity against the current renderer before choosing one.
+4. Display paths from Orca's GCodeProcessorResult. Check four solids, unused rows, ratios, per-part gradients and multipart plates by layer, tool, extrusion and location. Compare temperatures, purge, end and configuration against the reference. Add cancellable execution in a separate process before exposing arbitrary inputs. Keep printing disabled during validation.
+
+## Initial reproducibility findings
+
+U1 also has a Snapmaker-specific `mixed_filament_definitions` path. It carries ratios and gradient data. The generic-printer path does not pass that same recipe list. This differs from preserving native Bambu mixed arrays and per-part gradient curves through a printer change. See the [U1 native provenance notes](https://github.com/taylormadearmy/u1-slicer-for-android/blob/95ed8c0ef0300d331770872a0fce852ce53c9c6b/docs/native-provenance-colormix-topsurface.md).
 
 - U1's pinned submodule fetch returned “not our ref” for `f3c6081993c9b7b7b704b22d0f15ec8019f3c5b3`. In the published recovery, colormix-topsurface and v2.3.3-android-m1 branches, PrintConfig.cpp lacked the native mixed, gradient and sublayer keys. A precompiled library cannot establish the required source provenance or compatibility.
-- [OrcaStudio Android](https://github.com/BaIanced/OrcaStudio-Android/tree/f2dde7a946cf365bfc9025271c19ce50438d6ae4) pins upstream `4dc0120bb59e1c38afa74cbd604cfc3a7ebab072` (2.6.0-dev). Its configuration does include gradient fields. That is a prerequisite only. No slice comparison was performed.
+- [OrcaStudio Android](https://github.com/BaIanced/OrcaStudio-Android/tree/f2dde7a946cf365bfc9025271c19ce50438d6ae4) pins upstream `4dc0120bb59e1c38afa74cbd604cfc3a7ebab072` (2.6.0-dev). Its configuration includes gradient fields. Actual mixed toolpaths remain unverified.
 - In a separate clean 2.5.4 tree, sequentially applying the Android port's numbered src-orca patches with `git apply --ignore-space-change` succeeded for 01, 03, 04, 06–09 and 11. Patches 02, 05, 10 and 12–14 failed, affecting paint edges, STEP, Clipper and G-code processing. Continuing after a rejected patch only measures textual fit. An [earlier snapshot](https://github.com/BaIanced/OrcaStudio-Android/tree/9f4a5a918e6ddfde2e1e44e42964cc06a0a96eb7) also rejected 02 and 05 out of its six patches.
-- OrcaStudio's complete build uses Linux with NDK 28.2.13676358, a dependency superbuild, code generation, a Python plugin host and a Bambu networking bridge. Its app can check for updates. Pulling in that entire build would expand the runtime and communication surface. Only source inspection and patch trials have been done.
+- OrcaStudio's complete build uses Linux with NDK 28.2.13676358, a dependency superbuild, code generation, a Python plugin host and a Bambu networking bridge. Its app can check for updates. The test build omits the app, plugin host and networking bridge.
 
 ## Native section milestone in 0.3
 
@@ -33,11 +42,22 @@ Validation used a 20 mm cube with a 0.2 mm first layer, 0.16 mm regular height, 
 
 Mint and amber indicate outer and inner passes. The preview treats parts independently and can lose thin features at an inset. It cannot reproduce all variable-width walls, exposed tops, precise walls, gap fill, material segmentation, seams or flow. The original paint view stays available independently.
 
-## Next build experiment
+## ARM64 Orca cube results
 
-1. Use an isolated Linux build environment and pin the reviewed sources and hashes. Audit transitive download and build steps before executing. Target the geometry and slicing libraries only. Omit update checks, Bambu networking, plugin execution, STEP and editing patches unrelated to 3MF.
-2. Start with the port's matching upstream revision as a candidate and compare with 2.5.4. Test a tiny, generated single-tool mesh with a trusted target configuration. Return progress, cancellation and output to app-private storage. Keep the raw untrusted input outside the slicing boundary.
-3. Exercise four solids, an unused row, fixed mixes, per-part gradients and multipart plates. Compare real toolpaths by height, physical tool, color location and extrusion. Check print start, temperature, purge, tower, end and configuration block against the desktop baseline. Keep printing disabled until reviewed.
-4. Record ARM64 peak memory, slice time, cancellation, repeated imports and thermal behavior. Revisit optional remote slicing only after on-device measurements.
+The opt-in test compiled the matching upstream core from source in a non-root, network-disabled container. A debug APK with no Android permissions ran on ARM64 hardware. The native entry point generated the mesh on the device, checked the build volume, ran Orca validation with filament checks enabled, sliced the model and exported G-code and preview moves. A synthetic process initially exceeded the default printer's acceleration limit. Reducing the synthetic process accelerations to 1,000 mm/s² fixed the warning. The reference machine limits were unchanged.
 
-The 3D preview slider clips rendered triangles. Section mode computes mesh intersections and optional estimated wall centers. Neither view establishes printability.
+The second test used the trusted project settings of a previously converted single-material Creator 5 cube. The phone generated its own cube in the same position. This isolates slicing from 3MF import. The comparison uses the existing desktop OrcaSlicer 2.5.4 converted-project output. The two on-device reference runs took 170 and 145 ms for the native call, excluding library loading, UI work and file selection. They reproduced the same movement lines. These measurements say little about larger painted projects.
+
+| Check | Desktop 2.5.4 and phone 2.6.0-dev |
+| --- | --- |
+| Layers and Z values | 125 identical, first layer 0.20 mm, subsequent layers 0.16 mm |
+| Inner and outer wall extrusion lines | All 125 layers matched, excluding separate speed commands |
+| Selected temperature, mode, start/end markers and layer reporting commands | Matched. The single material exercised no physical tool swaps. |
+| G0–G3 lines including speeds | 20,836 desktop and 20,828 phone |
+| Sparse infill | Identical extrusion lines on 111 of 117 layers |
+| Internal solid infill | Identical XY on all six layers, exact extrusion lines on one |
+| Top surface, bottom surface, skirt and internal bridge | Extrusion lines matched |
+
+The strict [comparison](../engine/compare.py) correctly fails for desktop versus phone. The config blocks differ in extruder metadata, flush arrays, nozzle temperature limits, fan speed, hardness, vitrification and ramming values. Matching seven numeric filament properties to the desktop output in an isolated control produced the same phone motions. This leaves profile resolution and version behavior to investigate. [Upstream cooling](https://github.com/OrcaSlicer/OrcaSlicer/blob/4dc0120bb59e1c38afa74cbd604cfc3a7ebab072/src/libslic3r/GCode/CoolingBuffer.cpp#L897-L926) estimates motion time with acceleration. [Desktop 2.5.4](https://github.com/OrcaSlicer/OrcaSlicer/blob/74449c731fb5ebcbb13dd950aa2016feef83a76c/src/libslic3r/GCode/CoolingBuffer.cpp) uses a different slowdown calculation. This is a candidate explanation for speed differences. A matching-version desktop control is still needed.
+
+The phone test did not slice user-supplied 3MF geometry, draw a sliced preview, verify all macros, prove thermal safety, connect to a printer or test printing. Four-tool mapping, prime tower, bin mode, mixed recipes, gradients, large-model memory, thermal behavior and cancellation remain open. The normal viewer remains independent of this test.

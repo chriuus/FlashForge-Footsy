@@ -10,6 +10,8 @@ Wall preview retains at most 32 MiB of additional indexed mesh data per project.
 
 Future slicing needs resource isolation, a separate sanitizer and approved local target profiles. Never pass source post-processing, custom G-code, connection fields or executable content into an active job. A successful preview is not a printability check.
 
+The [opt-in ARM64 engine test](engine/README.md) accepts a generated cube and an optional developer-staged trusted settings fixture. It is unreachable from the document picker. It runs in a debug process, disables post-processing, and has no printer or Internet permission. A native crash can leave its cache directory behind. Remove the private test data after comparison. The source build separates network downloads from compilation. Dependency recipes and hashes have been reviewed, but no exhaustive audit of all third-party C++ code has been performed. Do not distribute this development APK or pass arbitrary archives to the test entry point.
+
 Printer connections and remote access are future work. Require explicit pairing, encrypted secret storage and authenticated private connectivity. Keep cloud credentials and notification topics outside exported projects. Do not expose Moonraker directly to the Internet.
 
 Report security concerns privately to the maintainer. Use synthetic files and remove all addresses, serial numbers, tokens and other identifying details.
