@@ -7,6 +7,7 @@ import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
 import com.google.gson.JsonParser
+import java.io.File
 import java.security.DigestInputStream
 import java.security.MessageDigest
 import java.util.zip.ZipFile
@@ -44,7 +45,7 @@ internal class CreatorExport private constructor(
                                 else -> null
                             }
                             if (note == null) Option(number,emptyList(),"Use one material family per copy, PLA or PETG.")
-                            else Option(number,plan.physical,note,plan.rows.size-plan.physical.size)
+                            else Option(number,plan.physical,note,plan.mixes.size)
                         } catch (e: ToolLimit) {
                             Option(number,emptyList(),"Needs ${e.count} physical tools. Creator 5 has four.")
                         } catch (_: Exception) {
@@ -71,17 +72,23 @@ internal class CreatorExport private constructor(
 
     data class Saved(val location: Uri, val summary: String)
 
-    fun save(context: Context, project: Project, routes: Map<Int,Int>, plate: Int? = selected.plate): Saved {
-        if (Build.VERSION.SDK_INT < 29) error("Saving requires Android 10 or later")
+    /** Build a sanitized copy in private storage. Saving and slicing share this one path. */
+    internal fun convert(context: Context, project: Project, routes: Map<Int,Int>, plate: Int?,
+                         directory: File): CreatorArchive.Result {
         val sha = MessageDigest.getInstance("SHA-256")
-        val resolver = context.contentResolver
-        val result = requireNotNull(resolver.openInputStream(uri)).use { stream ->
-            ProjectReader.withSnapshot(DigestInputStream(stream, sha), context.cacheDir) { input ->
-                require(sha.digest().contentEquals(digest))
+        return requireNotNull(context.contentResolver.openInputStream(uri)).use { stream ->
+            ProjectReader.withSnapshot(DigestInputStream(stream, sha), directory) { input ->
+                require(sha.digest().contentEquals(digest)) { "The original file changed. Open it again." }
                 val target = context.assets.open(ASSET).bufferedReader().use { JsonParser.parseReader(it).asJsonObject }
-                CreatorArchive.rebuild(input,project,target,context.cacheDir,routes,plate)
+                CreatorArchive.rebuild(input,project,target,directory,routes,plate)
             }
         }
+    }
+
+    fun save(context: Context, project: Project, routes: Map<Int,Int>, plate: Int? = selected.plate): Saved {
+        if (Build.VERSION.SDK_INT < 29) error("Saving requires Android 10 or later")
+        val resolver = context.contentResolver
+        val result = convert(context, project, routes, plate, context.cacheDir)
         try {
             val name = "Creator5-" + (plate?.let { "Plate-$it-" } ?: "") + System.currentTimeMillis() + ".3mf"
             val values = ContentValues().apply {

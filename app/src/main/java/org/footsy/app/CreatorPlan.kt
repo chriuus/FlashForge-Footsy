@@ -5,12 +5,15 @@ import com.google.gson.JsonObject
 import kotlin.math.*
 
 // Based on the AGPL FF-3MF-Converter config and paint rules. Tool numbers and
-// project rows are one-based. A tool permutation never permutes source paint.
+// project rows are one-based. Orca writes T<row-1> and ignores filament_map when it
+// selects a tool, so each physical color is placed on the row of its chosen tool.
+// Paint, recipes and references follow the same row map. Skipped tools get unused rows.
 internal class ToolLimit(val count: Int) : IllegalArgumentException("Requires $count physical tools")
 
 internal class CreatorPlan(val project: Project, used: Set<Int>, routes: Map<Int,Int> = emptyMap(),
                            val selection: PlateSelection? = null) {
     val physical: List<ColorRow>
+    val mixes: List<ColorRow>
     val rows: List<ColorRow>
     val tools: List<Int>
     private val remap = IntArray(project.rows.size + 1)
@@ -18,7 +21,7 @@ internal class CreatorPlan(val project: Project, used: Set<Int>, routes: Map<Int
     init {
         val needed = mutableSetOf<Int>()
         // Whole projects retain unused recipes. Separate plates need only their own dependencies.
-        val mixes = project.mixes.filter { selection == null || it.id in used }
+        mixes = project.mixes.filter { selection == null || it.id in used }
         for (id in used + mixes.map { it.id }) {
             require(id in 1..project.rows.size)
             needed.addAll(project.rows[id-1].recipe?.ids ?: listOf(id))
@@ -26,13 +29,14 @@ internal class CreatorPlan(val project: Project, used: Set<Int>, routes: Map<Int
         physical = project.physical.filter { it.id in needed }
         if (physical.size > 4) throw ToolLimit(physical.size)
         require(physical.isNotEmpty())
-        rows = physical + mixes
-        require(rows.size <= 32) { "Orca paint supports at most 32 rows" }
-        rows.forEachIndexed { i, row -> remap[row.id] = i+1 }
         val heads = if (routes.isEmpty()) physical.mapIndexed { i, row -> row.id to i+1 }.toMap() else routes
         require(heads.keys == physical.map { it.id }.toSet() &&
             heads.values.toSet().size == physical.size && heads.values.all { it in 1..4 })
-        tools = rows.map { heads.getValue(it.recipe?.ids?.first() ?: it.id) }
+        val byTool = physical.associateBy { heads.getValue(it.id) }
+        rows = (1..byTool.keys.max()).map { byTool[it] ?: ColorRow(0,"#808080",physical.first().material,null) } + mixes
+        require(rows.size <= 32) { "Orca paint supports at most 32 rows. Try lower tool numbers." }
+        rows.forEachIndexed { i, row -> if (row.id != 0) remap[row.id] = i+1 }
+        tools = rows.mapIndexed { i, row -> row.recipe?.let { heads.getValue(it.ids.first()) } ?: (i+1) }
     }
 
     fun id(old: Int): Int {

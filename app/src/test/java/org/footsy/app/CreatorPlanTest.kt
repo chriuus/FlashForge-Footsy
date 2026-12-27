@@ -36,20 +36,34 @@ class CreatorPlanTest {
         assertThrows(IllegalArgumentException::class.java) { plan.id(1) }
     }
 
-    @Test fun routeSwapIsIndependentOfPaintAndRecipe() {
+    @Test fun skippedToolsGetUnusedRows() {
+        val plan = CreatorPlan(Project(solids(2),false),setOf(1,2),mapOf(1 to 4,2 to 2))
+        assertEquals(listOf(0,2,0,1),plan.rows.map { it.id })
+        assertEquals(listOf(1,2,3,4),plan.tools)
+        assertEquals(4,plan.id(1))
+        assertEquals("1C",plan.paint("4"))
+        val result = plan.configure(target,JsonParser.parseString("{}").asJsonObject,mutableSetOf())
+        assertEquals(4,result["filament_colour"].asJsonArray.size())
+        assertEquals(listOf("1","2","3","4"),result["filament_map"].asJsonArray.map { it.asString })
+        assertEquals(2,plan.physical.size)
+    }
+
+    @Test fun routeSwapMovesRowsWithPaintAndRecipe() {
         val plan = CreatorPlan(ramp(),setOf(6,3,5), mapOf(2 to 4,3 to 2,4 to 3,5 to 1))
         val raw = JsonParser.parseString("""{"support_filament":"4","machine_start_gcode":"SOURCE",
             "change_filament_gcode":"SOURCE","machine_max_speed_x":["999"],"nozzle_temperature":["900"],
             "post_process":["SOURCE"],"wall_loops":"3","sparse_infill_pattern":"zig-zag"}""").asJsonObject
         val result = plan.configure(target,raw,mutableSetOf())
-        assertEquals(listOf(4,2,3,1,4),plan.tools)
+        assertEquals(listOf(5,3,4,2,6),plan.rows.map { it.id })
+        assertEquals(listOf(1,2,3,4,4),plan.tools)
         assertEquals("2C",plan.paint("3C"))
-        assertEquals("1,3",result["filament_mixed_components"].asJsonArray[4].asString)
+        assertEquals("1C",plan.paint("8"))
+        assertEquals("4,3",result["filament_mixed_components"].asJsonArray[4].asString)
         assertEquals("0.4,0.6",result["filament_mixed_sublayer_ratios"].asJsonArray[4].asString)
         assertEquals("0,0.9|1,0.1",result["filament_mixed_gradient_curve"].asJsonArray[4].asString)
         assertEquals("1",result["filament_mixed_gradient_per_part"].asJsonArray[4].asString)
         assertEquals("0.9,0.1",result["filament_mixed_gradient_range"].asJsonArray[4].asString)
-        assertEquals("3",result["support_filament"].asString)
+        assertEquals("3",result["support_filament"].asString) // source 4 on tool 3
         assertEquals("OpenCreator PLA (project)",result["filament_settings_id"].asJsonArray[0].asString)
         assertFalse("filament_mixed_components" in result["different_settings_to_system"].asJsonArray[1].asString)
         assertTrue("filament_mixed_components" in result["different_settings_to_system"].asJsonArray[5].asString)

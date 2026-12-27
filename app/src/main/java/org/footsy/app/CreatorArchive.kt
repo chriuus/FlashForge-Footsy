@@ -24,7 +24,8 @@ internal object CreatorArchive {
     private val subtypes = setOf("normal_part","negative_part","modifier_part","support_enforcer","support_blocker")
     private val paintKeys = setOf("paint_supports","paint_seam","paint_fuzzy_skin")
     private val identifiers = setOf("object_id","instance_id","identify_id","plater_id")
-    data class Result(val file: File, val physical: Int, val mixes: Int, val notes: Set<String>)
+    data class Result(val file: File, val physical: Int, val mixes: Int, val notes: Set<String>,
+                      val rows: Int)
 
     fun convert(input: File, target: JsonObject, job: File, routes: Map<Int,Int> = emptyMap(),
                 plate: Int? = null): Result {
@@ -144,7 +145,7 @@ internal object CreatorArchive {
                 links("_rels/.rels", listOf(ROOT))
                 links("3D/_rels/3dmodel.model.rels", paths)
             }
-            Result(output, plan.physical.size, plan.rows.size-plan.physical.size, notes)
+            Result(output, plan.physical.size, plan.mixes.size, notes, plan.rows.size)
         } catch (failure: Throwable) {
             output.delete()
             throw failure

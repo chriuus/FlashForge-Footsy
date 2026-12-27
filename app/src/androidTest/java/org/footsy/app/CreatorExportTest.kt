@@ -103,12 +103,12 @@ class CreatorExportTest : InstrumentationTestCase() {
             assertEquals(1,plate.number)
             assertEquals(3,plate.objects.size)
             assertTrue(plate.objects.all { it.initial.l == 10f })
-            assertEquals(setOf(3,4,5),plate.colors)
-            assertEquals(listOf(1,2),output.mixes.single().recipe!!.ids)
+            assertEquals(setOf(1,2,5),plate.colors)
+            assertEquals(listOf(4,3),output.mixes.single().recipe!!.ids)
             ZipFile(saved.file).use { zip ->
                 val xml = zip.getInputStream(zip.getEntry("Metadata/model_settings.config")).reader().readText()
                 assertTrue(xml.contains("""object_id="4" instance_id="0" """))
-                assertTrue(xml.contains("""key="filament_maps" value="4 3 2 1 4" """.trim()))
+                assertTrue(xml.contains("""key="filament_maps" value="1 2 3 4 4" """.trim()))
                 assertFalse(xml.contains("307.2"))
             }
         } finally {
@@ -142,8 +142,9 @@ class CreatorExportTest : InstrumentationTestCase() {
                 resolver.openInputStream(saved.location)!!.use { bytes ->
                     ProjectReader.withSnapshot(bytes,context.cacheDir) { file ->
                         val converted = ProjectReader.inspectFile(file)
-                        assertEquals(setOf(3),converted.plates.single().colors)
-                        assertEquals(listOf(1,2),converted.mixes.single().recipe!!.ids)
+                        assertEquals(setOf(5),converted.plates.single().colors)
+                        assertEquals(listOf("#0000FF","#808080","#808080","#FF0000"),converted.physical.map { it.hex })
+                        assertEquals(listOf(4,1),converted.mixes.single().recipe!!.ids)
                         ZipFile(file).use { zip ->
                             assertNull(zip.getEntry("Metadata/plate_1.gcode"))
                             for (entry in zip.entries()) {
@@ -151,8 +152,8 @@ class CreatorExportTest : InstrumentationTestCase() {
                                 assertFalse(text.contains("UNTRUSTED"))
                                 if (entry.name == "Metadata/project_settings.config") {
                                     val config = JsonParser.parseString(text).asJsonObject
-                                    assertEquals(listOf("4","1","4"),config["filament_map"].asJsonArray.map { it.asString })
-                                    assertEquals("2",config["support_filament"].asString)
+                                    assertEquals(listOf("1","2","3","4","4"),config["filament_map"].asJsonArray.map { it.asString })
+                                    assertEquals("1",config["support_filament"].asString)
                                     assertEquals("3",config["wall_loops"].asString)
                                     assertEquals("",config["change_filament_gcode"].asString)
                                     assertEquals("220",config["nozzle_temperature"].asJsonArray[0].asString)
