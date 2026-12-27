@@ -1,0 +1,103 @@
+@file:Suppress("DEPRECATION")
+package org.footsy.app
+
+import android.content.ContentValues
+import android.provider.MediaStore
+import android.test.InstrumentationTestCase
+import com.google.gson.JsonParser
+import java.io.ByteArrayOutputStream
+import java.util.zip.ZipEntry
+import java.util.zip.ZipFile
+import java.util.zip.ZipOutputStream
+
+class CreatorExportTest : InstrumentationTestCase() {
+    private fun fixture(): ByteArray {
+        val output = ByteArrayOutputStream()
+        ZipOutputStream(output).use { zip ->
+            fun entry(path: String, value: String) {
+                zip.putNextEntry(ZipEntry(path))
+                zip.write(value.toByteArray())
+                zip.closeEntry()
+            }
+            entry("Metadata/project_settings.config", """{
+                "filament_type":["PLA","PLA","PLA","PLA"],
+                "filament_colour":["#FFFFFF","#FF0000","#0000FF","#8844AA"],
+                "filament_is_mixed":["0","0","0","1"],
+                "filament_mixed_components":["","","","2,3"],
+                "filament_mixed_sublayer_ratios":["","","","0.4,0.6"],
+                "enable_mixed_color_sublayer":"1",
+                "support_filament":"3","wall_loops":"3","layer_height":"0.16",
+                "machine_start_gcode":"UNTRUSTED","machine_end_gcode":"UNTRUSTED",
+                "post_process":["UNTRUSTED"],"nozzle_temperature":["999"],
+                "print_host":"UNTRUSTED","change_filament_gcode":"UNTRUSTED"
+            }""")
+            entry("3D/3dmodel.model", """<model><metadata name="Designer">UNTRUSTED</metadata>
+              <resources><object id="1"><mesh><vertices>
+              <vertex x="100" y="100" z="0"/><vertex x="120" y="100" z="0"/>
+              <vertex x="105" y="110" z="5"/></vertices>
+              <triangles><triangle v1="0" v2="1" v3="2" paint_color="1C"/></triangles>
+              </mesh></object></resources><build><item objectid="1"/></build></model>""")
+            entry("Metadata/model_settings.config", """<config>
+              <object id="1"><metadata key="extruder" value="4"/>
+              <metadata key="post_process" value="UNTRUSTED"/></object>
+              <plate><metadata key="plater_id" value="1"/><model_instance>
+              <metadata key="object_id" value="1"/><metadata key="instance_id" value="0"/>
+              <metadata key="identify_id" value="2"/></model_instance></plate></config>""")
+            entry("Metadata/plate_1.gcode", "UNTRUSTED")
+        }
+        return output.toByteArray()
+    }
+
+    fun testLocalConversionAndCleanup() {
+        val context = instrumentation.targetContext
+        if (android.os.Build.VERSION.SDK_INT < 29 || !CreatorExport.available(context)) return
+        val resolver = context.contentResolver
+        val input = requireNotNull(resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, ContentValues().apply {
+            put(MediaStore.MediaColumns.IS_PENDING,1)
+            put(MediaStore.MediaColumns.DISPLAY_NAME,"Footsy-test-" + System.nanoTime() + ".3mf")
+            put(MediaStore.MediaColumns.MIME_TYPE,"model/3mf")
+        }))
+        val original = fixture()
+        try {
+            resolver.openOutputStream(input)!!.use { it.write(original) }
+            val (project, export) = CreatorExport.inspect(context,input)
+            requireNotNull(export)
+            assertEquals(listOf(2,3),export.slots.map { it.id })
+            val saved = export.save(context,project,mapOf(2 to 4, 3 to 1))
+            try {
+                assertFalse(saved.location == input)
+                assertTrue(resolver.openInputStream(input)!!.use { original.contentEquals(it.readBytes()) })
+                resolver.query(saved.location, arrayOf(MediaStore.MediaColumns.DISPLAY_NAME),null,null,null)!!.use {
+                    assertTrue(it.moveToFirst())
+                    assertTrue(it.getString(0),it.getString(0).endsWith(".3mf"))
+                }
+                resolver.openInputStream(saved.location)!!.use { bytes ->
+                    ProjectReader.withSnapshot(bytes,context.cacheDir) { file ->
+                        val converted = ProjectReader.inspectFile(file)
+                        assertEquals(setOf(3),converted.plates.single().colors)
+                        assertEquals(listOf(1,2),converted.mixes.single().recipe!!.ids)
+                        ZipFile(file).use { zip ->
+                            assertNull(zip.getEntry("Metadata/plate_1.gcode"))
+                            for (entry in zip.entries()) {
+                                val text = zip.getInputStream(entry).bufferedReader().use { it.readText() }
+                                assertFalse(text.contains("UNTRUSTED"))
+                                if (entry.name == "Metadata/project_settings.config") {
+                                    val config = JsonParser.parseString(text).asJsonObject
+                                    assertEquals(listOf("4","1","4"),config["filament_map"].asJsonArray.map { it.asString })
+                                    assertEquals("2",config["support_filament"].asString)
+                                    assertEquals("3",config["wall_loops"].asString)
+                                    assertEquals("",config["change_filament_gcode"].asString)
+                                    assertEquals("220",config["nozzle_temperature"].asJsonArray[0].asString)
+                                }
+                            }
+                        }
+                    }
+                }
+            } finally {
+                assertEquals(1,resolver.delete(saved.location,null,null))
+            }
+        } finally {
+            assertEquals(1,resolver.delete(input,null,null))
+        }
+    }
+}

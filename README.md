@@ -4,9 +4,9 @@ FlashForge Footsy is an independent Android app for inspecting the colors in Bam
 
 ## What works today
 
-**0.4.0-dev** adds an estimated wall preview alongside the painted cross-sections. Select a local 3MF up to 128 MiB. Footsy opens supported geometry in a temporary layout editor on a 256 mm Creator 5 bed. The filament inspector shows physical definitions, fixed mixes, gradient direction, per-part flags and mixed sublayer status. The app works offline and requests no Android permissions.
+**0.5.0-dev** adds offline Creator 5 conversion for local builds with reviewed profiles. Select a local 3MF up to 128 MiB. Footsy opens supported geometry in a temporary layout editor on a 256 mm Creator 5 bed. The filament inspector shows physical definitions, fixed mixes, gradient direction, per-part flags and mixed sublayer status. The app requests no Android permissions.
 
-The plate lists source slots referenced by the visible mesh, including recipe dependencies. Filaments lists all definitions, including unused colors. Support and feature assignments can require other spools. Print toolpaths, printer connections and project export are still in development. Changes are temporary and the original file stays untouched.
+The plate lists source slots referenced by the visible mesh, including recipe dependencies. Filaments lists all definitions, including unused colors. In a profile-enabled build, choose the physical tools under **Filaments** and tap **Save Creator 5 copy**. Look in **Downloads/Footsy**. The export uses the original placements and a fitted tower. Preview moves and bin mode remain temporary. Verify the copy in Orca before printing. See [conversion setup and limitations](docs/CONVERSION.md).
 
 ## Roadmap
 
@@ -32,7 +32,7 @@ These features are planned. Neither printer has been validated with the Android 
 5. Tap **Tower on** to hide a source tower for a bin preview. This has no firmware effect. The estimate uses the project width and a placeholder 32 mm depth. Invalid placements may be moved. Verify all clearances in a slicer.
 6. Tap **Section** to view painted outlines at a selected height. Drag to pan, pinch to zoom and use **− 1** or **+ 1** to step between nominal layers. The outlines show where the surface intersects the plane. No toolpaths or support structures are generated.
 7. In **Section**, tap **Wall preview** to see estimated outer wall centers in mint and inner wall centers in amber. Double-tap a detail to magnify it. Double-tap again for the full bed. Switch back to **Painted outline** to inspect colors at the same height. Wall calculations are per part, with fixed widths. They do not predict all of Orca's variable-width behavior.
-8. Tap **Filaments** to inspect definitions. A row such as **#2 40% + #4 60%** refers to two source IDs. Physical head assignments are a later step.
+8. Tap **Filaments** to inspect definitions. A row such as **#2 40% + #4 60%** refers to two source IDs. The manual tool picker swaps assignments when a tool is occupied. It cannot read the actual printer inventory.
 
 ## Build from source
 

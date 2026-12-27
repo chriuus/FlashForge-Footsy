@@ -89,13 +89,15 @@ class MainActivity : Activity() {
             addView(open, LinearLayout.LayoutParams(-1, dp(52)).apply { setMargins(0,dp(18),0,dp(14)) })
             body = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
             addView(body)
-            label("Offline preview build  ·  Read only  ·  128 MiB limit", 13)
+            label(if (CreatorExport.available(context)) "Offline  ·  Save a Creator 5 copy from Filaments  ·  128 MiB limit"
+                else "Offline preview build  ·  Read only  ·  128 MiB limit", 13)
             label("Layout changes stay in memory. Slicing and printing are unavailable.", 13)
         }
         scroll.addView(page)
         inspector = scroll
         setContentView(inspector)
-        (lastNonConfigurationInstance as? Project)?.let { project ->
+        (lastNonConfigurationInstance as? Session)?.let { (project, export) ->
+            conversion = export
             render(project)
             val index = savedInstanceState?.getInt("plate",-1) ?: -1
             if (index in project.plates.indices) showPlate(project,index)
@@ -103,12 +105,14 @@ class MainActivity : Activity() {
     }
 
     private var displayed: Project? = null
+    private data class Session(val project: Project, val export: CreatorExport?)
+    private var conversion: CreatorExport? = null
     override fun onSaveInstanceState(outState: Bundle) {
         viewport?.let { outState.putInt("plate",displayed?.plates?.indexOf(it.plate) ?: -1) }
         super.onSaveInstanceState(outState)
     }
     @Deprecated("Platform retention for this small read-only screen")
-    override fun onRetainNonConfigurationInstance(): Any? = displayed
+    override fun onRetainNonConfigurationInstance(): Any? = displayed?.let { Session(it,conversion) }
 
     @Deprecated("Platform document picker")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
@@ -117,20 +121,22 @@ class MainActivity : Activity() {
         if (requestCode != 1 || resultCode != RESULT_OK || uri.scheme != "content") return
         open.isEnabled = false
         displayed = null
+        conversion = null
         body.removeAllViews()
         body.addView(loading(R.string.opening_project))
         inspector.scrollTo(0,0)
         worker.execute {
             val result = try {
-                contentResolver.openInputStream(uri)?.use { ProjectReader.inspect(it, cacheDir) }
+                CreatorExport.inspect(this, uri)
             } catch (_: Exception) { null }
             runOnUiThread {
                 if (!isDestroyed && !isFinishing) {
                     open.isEnabled = true
                     body.removeAllViews()
                     if (result != null) {
-                        render(result)
-                        if (result.plates.isNotEmpty()) showPlate(result)
+                        conversion = result.second
+                        render(result.first)
+                        if (result.first.plates.isNotEmpty()) showPlate(result.first)
                     }
                     else body.label("Couldn’t read this project. Choose a Bambu Studio 3MF with supported filament settings, up to 128 MiB.", 16, Color.parseColor("#FFC591"))
                 }
@@ -147,8 +153,9 @@ class MainActivity : Activity() {
                 setOnClickListener { showPlate(p) }
             })
         } else label("Plate preview unavailable. This project has missing or unsupported geometry, or exceeds preview limits.",14,Color.parseColor("#FFCE89"))
+        conversion?.let { conversionPanel(p,it) }
         label("${p.physical.size} physical  ·  ${p.mixes.size} mixed  ·  ${p.rows.size} total", 19, Color.WHITE, true)
-        label("These are definitions in the file. Unused spools are included. Required tools have not been checked.", 14)
+        label("These are the source definitions, including unused colors. Loaded spools have not been checked.", 14)
         if (p.mixes.isNotEmpty()) {
             label("Gradients  ${p.gradients}     /     Mixed sublayers  ${if (p.sublayers) "on" else "off"}", 14, mint)
         }
@@ -182,6 +189,80 @@ class MainActivity : Activity() {
             label("   ${row.id}     ", 15, Color.WHITE, true)
             label(detail, 14)
         }, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(6) })
+    }
+
+    private fun conversionPanel(project: Project, export: CreatorExport) = with(body) {
+        label("Creator 5  ·  OpenCreator", 20, Color.WHITE, true)
+        if (export.slots.isEmpty()) {
+            label(export.message,14,Color.parseColor("#FFCE89"))
+            return@with
+        }
+        label("${export.slots.size}/4 tools  ·  ${project.mixes.size} mixes  ·  ${export.message}",15,mint)
+        label("Match each source color to its loaded tool. Choosing an occupied tool swaps the assignments.",14)
+        val choices = mutableListOf<Button>()
+        fun refresh() = choices.forEachIndexed { i, b -> b.text = getString(R.string.choose_tool,export.tools[i]) }
+        export.slots.forEachIndexed { index, row ->
+            val line = LinearLayout(context).apply {
+                gravity = Gravity.CENTER_VERTICAL
+                addView(View(context).apply {
+                    background = shape(Color.parseColor(row.hex.take(7)), 7)
+                },dp(32),dp(32))
+                label("   #${row.id}    ${row.hex}",15,Color.WHITE)
+                addView(View(context), LinearLayout.LayoutParams(0,1,1f))
+                val choice = Button(context).apply {
+                    isAllCaps = false
+                    setTextColor(mint)
+                    background = shape(Color.parseColor("#20373F"),12)
+                    setOnClickListener {
+                        android.app.AlertDialog.Builder(context)
+                            .setTitle("Tool for #${row.id}   ${row.hex}")
+                            .setSingleChoiceItems(arrayOf("Tool 1","Tool 2","Tool 3","Tool 4"),
+                                export.tools[index]-1) { dialog, selected ->
+                                val other = export.tools.indexOf(selected+1)
+                                if (other >= 0) export.tools[other] = export.tools[index]
+                                export.tools[index] = selected+1
+                                refresh()
+                                dialog.dismiss()
+                            }.show()
+                    }
+                }
+                choices.add(choice)
+                addView(choice,dp(102),dp(48))
+            }
+            addView(line,LinearLayout.LayoutParams(-1,-2).apply { bottomMargin = dp(6) })
+        }
+        refresh()
+        label("Uses the file’s original layout and a fitted prime tower for multiple tools. Preview edits stay here. Review the saved copy in Orca before printing.",14)
+        val status = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
+        val save = Button(context).apply {
+            setText(R.string.save_copy)
+            isAllCaps = false
+            background = shape(mint,14)
+            setTextColor(Color.parseColor("#102329"))
+            setOnClickListener {
+                val routes = export.slots.mapIndexed { i, row -> row.id to export.tools[i] }.toMap()
+                open.isEnabled = false
+                isEnabled = false
+                choices.forEach { it.isEnabled = false }
+                status.removeAllViews()
+                status.addView(loading(R.string.converting_project))
+                worker.execute {
+                    val result = runCatching { export.save(applicationContext, project, routes) }
+                    runOnUiThread {
+                        if (isDestroyed || isFinishing) return@runOnUiThread
+                        open.isEnabled = true
+                        isEnabled = true
+                        choices.forEach { it.isEnabled = true }
+                        status.removeAllViews()
+                        result.onSuccess { status.label(it.summary,14,mint) }.onFailure {
+                            status.label("Couldn’t create a copy. Reopen the original and check its geometry, tower clearance and available storage.",14,Color.parseColor("#FFCE89"))
+                        }
+                    }
+                }
+            }
+        }
+        addView(save,LinearLayout.LayoutParams(-1,dp(52)).apply { setMargins(0,dp(8),0,dp(8)) })
+        addView(status)
     }
 
     private fun closePlate() {

@@ -3,6 +3,7 @@ package org.footsy.app
 
 import android.os.Bundle
 import android.test.InstrumentationTestCase
+import com.google.gson.JsonParser
 import java.io.File
 import java.security.MessageDigest
 import java.util.zip.ZipFile
@@ -11,6 +12,46 @@ import kotlin.system.measureTimeMillis
 /** Developer-only smoke test. The optional private reference must be staged separately. */
 class OrcaProbe : InstrumentationTestCase() {
     private external fun slice(directory: String, reference: Boolean, plate: Int, rows: Int, instances: Int)
+
+    /** Conversion has a separate entry point. Nothing here invokes the native slicer. */
+    fun testConvertOriginal() {
+        val cache = instrumentation.targetContext.cacheDir
+        val ticket = File(cache, "convert.txt")
+        if (!ticket.exists()) return
+        val (inputHash, targetHash) = ticket.readText().trim().split(" ")
+        val input = File(cache, "convert.3mf")
+        val target = File(cache, "target.json")
+        require(input.length() in 1L..(128L shl 20) && target.length() in 1L..(1L shl 20))
+        verify(input, inputHash)
+        verify(target, targetHash)
+        val job = File(cache, "convert-work")
+        require(job.mkdir())
+        try {
+            val result: CreatorArchive.Result
+            val elapsed = measureTimeMillis {
+                result = CreatorArchive.convert(input, JsonParser.parseString(target.readText()).asJsonObject, job)
+            }
+            val output = File(cache, "converted.3mf")
+            require(!output.exists() && result.file.renameTo(output))
+            report("Converted ms=$elapsed bytes=${output.length()} physical=${result.physical} mixed=${result.mixes}")
+            report(result.notes.joinToString(", "))
+        } finally {
+            check(job.deleteRecursively())
+        }
+    }
+
+    private fun verify(file: File, digest: String) {
+        val sha = MessageDigest.getInstance("SHA-256")
+        file.inputStream().use { stream ->
+            val buf = ByteArray(65536)
+            while (true) {
+                val n = stream.read(buf)
+                if (n == -1) break
+                sha.update(buf, 0, n)
+            }
+        }
+        require(sha.digest().joinToString("") { "%02x".format(it) } == digest)
+    }
 
     fun testConvertedPlate() {
         val cache = instrumentation.targetContext.cacheDir
@@ -23,16 +64,7 @@ class OrcaProbe : InstrumentationTestCase() {
             val file = File(cache, "orca-test.3mf")
             require(file.length() in 1L..(128L shl 20))
             val copy = file.copyTo(File(job, "project.3mf"))
-            val sha = MessageDigest.getInstance("SHA-256")
-            copy.inputStream().use { stream ->
-                val buf = ByteArray(65536)
-                while (true) {
-                    val n = stream.read(buf)
-                    if (n == -1) break
-                    sha.update(buf, 0, n)
-                }
-            }
-            require(sha.digest().joinToString("") { "%02x".format(it) } == digest)
+            verify(copy, digest)
             ZipFile(copy).use { zip ->
                 val allowed = setOf("[Content_Types].xml", "_rels/.rels", "3D/3dmodel.model",
                     "3D/_rels/3dmodel.model.rels", "Metadata/project_settings.config",

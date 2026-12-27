@@ -27,7 +27,7 @@ object ProjectReader {
         "filament_mixed_components", "filament_mixed_sublayer_ratios", "filament_mixed_gradient",
         "filament_mixed_gradient_range", "filament_mixed_gradient_curve", "filament_mixed_gradient_per_part")
 
-    fun inspect(input: InputStream, cache: File): Project {
+    internal fun <T> withSnapshot(input: InputStream, cache: File, block: (File) -> T): T {
         val copy = File.createTempFile("footsy-", ".tmp", cache)
         try {
             copy.outputStream().use { out ->
@@ -41,29 +41,33 @@ object ProjectReader {
                     out.write(buffer, 0, n)
                 }
             }
-            return ZipFile(copy).use { zip ->
-                require(zip.size() in 1..4096)
-                val entry = zip.entries().asSequence().single { it.name.equals(SETTINGS, true) }
-                require(entry.name == SETTINGS && entry.size in 1L..MAX_JSON.toLong())
-                val bytes = ByteArray(entry.size.toInt())
-                zip.getInputStream(entry).use { stream ->
-                    java.io.DataInputStream(stream).readFully(bytes)
-                    require(stream.read() == -1)
-                }
-                require(java.util.zip.CRC32().apply { update(bytes) }.value == entry.crc)
-                val text = bytes.decodeToString(throwOnInvalidSequence = true)
-                val project = parse(text)
-                if (zip.getEntry("3D/3dmodel.model") == null) project
-                else try {
-                    project.mixes.forEach { it.recipe?.gradient?.weights() }
-                    val layout = Layout.read(text)
-                    project.copy(layout = layout, plates = ModelArchive(zip, layout, project.rows.size).load())
-                } catch (_: Exception) {
-                    project.copy(previewError = true)
-                }
-            }
+            return block(copy)
         } finally {
             check(copy.delete() || !copy.exists())
+        }
+    }
+
+    fun inspect(input: InputStream, cache: File): Project = withSnapshot(input, cache, ::inspectFile)
+
+    internal fun inspectFile(copy: File): Project = ZipFile(copy).use { zip ->
+        require(zip.size() in 1..4096)
+        val entry = zip.entries().asSequence().single { it.name.equals(SETTINGS, true) }
+        require(entry.name == SETTINGS && entry.size in 1L..MAX_JSON.toLong())
+        val bytes = ByteArray(entry.size.toInt())
+        zip.getInputStream(entry).use { stream ->
+            java.io.DataInputStream(stream).readFully(bytes)
+            require(stream.read() == -1)
+        }
+        require(java.util.zip.CRC32().apply { update(bytes) }.value == entry.crc)
+        val text = bytes.decodeToString(throwOnInvalidSequence = true)
+        val project = parse(text)
+        if (zip.getEntry("3D/3dmodel.model") == null) project
+        else try {
+            project.mixes.forEach { it.recipe?.gradient?.weights() }
+            val layout = Layout.read(text)
+            project.copy(layout = layout, plates = ModelArchive(zip, layout, project.rows.size).load())
+        } catch (_: Exception) {
+            project.copy(previewError = true)
         }
     }
 

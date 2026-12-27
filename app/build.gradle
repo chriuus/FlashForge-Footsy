@@ -11,8 +11,8 @@ android {
         applicationId 'org.footsy.app'
         minSdk 28
         targetSdk 36
-        versionCode 6
-        versionName '0.4.0-dev'
+        versionCode 7
+        versionName '0.5.0-dev'
         testInstrumentationRunner 'android.test.InstrumentationTestRunner'
         ndk { abiFilters 'arm64-v8a', 'x86_64' }
         externalNativeBuild { cmake { arguments '-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON' } }
@@ -22,6 +22,13 @@ android {
         targetCompatibility JavaVersion.VERSION_17
     }
     kotlinOptions { jvmTarget = '17' }
+    if (providers.gradleProperty("localCreator").orNull == "true") {
+        def targetDir = rootProject.file("private/creator-assets")
+        if (targetDir.list()?.toList() != ["creator-target.json"]) {
+            throw new GradleException("Expected only creator-target.json in private/creator-assets")
+        }
+        sourceSets.debug.assets.srcDir(targetDir)
+    }
     // The ARM64 Orca experiment is opt-in and excluded from normal builds.
     if (providers.gradleProperty("orcaProbe").orNull == "true") {
         buildTypes.debug.applicationIdSuffix = ".probe"

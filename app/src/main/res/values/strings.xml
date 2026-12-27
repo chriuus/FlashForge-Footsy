@@ -2,6 +2,9 @@
     <string name="app_name">FlashForge Footsy</string>
     <string name="open_file">Open a 3MF file</string>
     <string name="opening_project">Opening model and colors…</string>
+    <string name="converting_project">Converting a new Creator 5 project…</string>
+    <string name="save_copy">Save Creator 5 copy</string>
+    <string name="choose_tool">Tool %1$d  ▾</string>
     <string name="preparing_preview">Drawing the plate…</string>
     <string name="section_hint">Drag to pan • pinch to zoom\nSlide or step to inspect a different height.</string>
     <string name="section_limit">This cross-section exceeds the preview limit. Choose another height.</string>

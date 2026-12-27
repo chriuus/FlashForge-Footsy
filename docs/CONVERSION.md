@@ -1,0 +1,39 @@
+# Creator 5 conversion in 0.5
+
+## Using a local build
+
+Open a trusted editable Bambu 3MF. Tap **Filaments** on the plate. Match each physical color to a numbered tool. Tool 1 corresponds to T0, through Tool 4 corresponding to T3. Selecting an occupied tool swaps assignments. Tap **Save Creator 5 copy** and wait for the saved filename. Open the new project from **Downloads/Footsy** in Orca and inspect the sliced result. Avoid overwriting the project colors with printer synchronization. No live spool information is read.
+
+The first list is for tool routing. The source inspector below it includes unused physical rows and virtual colors. The converter keeps every recipe and its dependencies, drops unreferenced physical definitions, and rewrites paint, object, part, support, feature, component and plate references. It rejects more than four required physical tools or 32 retained paint rows. The tool permutation leaves the recipe and paint IDs unchanged. A virtual row's map entry follows its first component. A compacted row number is independent of the physical tool number.
+
+**Scope.** Use a single material family per job, either PLA or PETG. The local choices are Generic PLA and Flashforge HS PETG. The standard four-head 0.4 mm Creator 5 is the only reviewed conversion target. Printer synchronization, automatic routing, OpenCreator Send, Pro presets, on-screen slicing and printing are absent. The development viewer does not ship a slicer library.
+
+**Layout.** The writer uses saved project transforms. Dragging, temporary edits and the bin preview do not modify the export. The tower calculation tests an estimated footprint, cone growth, brim and model clearance. A multi-tool project uses the target tower with zero rotation. Verify the actual sliced envelope, exclusions and tool clearances. A layout outside the 256 mm target, unpopulated plates, unsupported geometry or a multi-plate source with different bed dimensions can prevent export. Complex modifier semantics, per-plate overrides, assembly metadata, variable layers and arbitrary third-party extensions have not been verified. Unsupported metadata is omitted. Names are generalized and extra files are dropped. Keep the original project.
+
+## Private developer setup
+
+The standard repository build provides the inspector. Use a separately reviewed, resolved local OpenCreator profile set in the [FF-3MF-Converter](https://github.com/GhsVilela/FF-3MF-Converter) directory structure. A stock upstream checkout may lack the customized target. Footsy's process filtering, reverse-nibble paint translation, recipe routing and tower rules adapt the AGPL desktop converter approach. Review all machine scripts and filament values before packing. The packer is not a trust verifier.
+
+From the repository root, create the ignored private/creator-assets directory, then run the following with the local profiles directory as PROFILES.
+
+```bash
+python3 -B engine/pack_target.py "$PROFILES" private/creator-assets/creator-target.json
+./gradlew --offline -PlocalCreator=true assembleDebug assembleDebugAndroidTest testDebugUnitTest lintDebug
+```
+
+The packer requires a new output file. Keep this directory limited to the one JSON file. The opt-in debug APK embeds its contents. Do not publish private builds or local profile data. Android 10 or later is required for the Downloads write path. The source and output are distinct, and an input change since opening requires reopening. The file provider controls its own storage. Choose local files to stay offline.
+
+The separate [instrumentation build](../engine/README.md) accepts a private conversion job over USB. Use `python3 -B engine/convert_fixture.py SOURCE TARGET_JSON NEW_OUTPUT --serial "$ANDROID_SERIAL"`. Inspect the result independently before any engine test. The native test is separate from the conversion operation.
+
+## Evidence
+
+Two original painted Bambu projects were converted on ARM64. The first removed one unused physical row and retained four physical colors, three mixes and two gradient curves. The second retained four physical colors and 28 mixed definitions. All 657,292 triangles, including the remapped paint strings, matched the corresponding local desktop conversions. Vertex coordinates matched the sources. The final project-specific preset names avoid selecting two-tool system defaults on desktop. The second project preserves the author's build-plate-only support setting, which differed in the prior desktop conversion.
+
+| Fixture | Conversion including inspection | Native slice | Layers | Tool commands |
+| --- | ---: | ---: | ---: | ---: |
+| Three mixes | 12.35 s | 16.00 s | 371 | 1,007 |
+| 28 mixes | 22.03 s | 89.47 s | 774 | 3,081 |
+
+These are individual runs. The UI reuses the original inspection when saving. Reviewed outputs were transferred over USB for separate offline slicing tests. Both matched desktop 2.5.4 in layer heights, ordered physical tool commands, selected recipe fields and tower extrusion bounds. The smaller model differed in cross-tool ordering of background M104 requests. Each tool's temperature sequence matched. Aggregate per-tool, per-layer outer-wall area differences were 0.273% and 0.050%. See [measurement limitations](ENGINE.md). No printer connection or hardware test took place.
+
+The offline emulator picker and save flow was tested with a 1↔4 swap. Only the tool maps and plate mapping changed. An Android regression test verifies a new Downloads file, unchanged input, remapped support, mixed paint, local temperature, intentionally empty command fields and removal of synthetic untrusted commands. The JVM suite covers one to four physical tools, overflow, missing routes, recipe-only dependencies, extended paint, curves, process filtering and PETG defaults.

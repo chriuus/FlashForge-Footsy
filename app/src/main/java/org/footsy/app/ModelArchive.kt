@@ -95,30 +95,36 @@ internal class ModelArchive(private val zip: ZipFile, private val layout: Layout
         val entry = requireNotNull(zip.getEntry(file))
         require(entry.size in 1..bytesLeft && (file != META || entry.size <= 4_194_304))
         bytesLeft -= entry.size
-        val crc = CRC32()
-        var left = entry.size
-        var previous = 0
-        zip.getInputStream(entry).buffered().use { source ->
-            // Only UTF-8 is supported. Reject DTDs, entities and alternate byte encodings
-            // before the parser sees the declaration, including across chunk boundaries.
-            val checked = object : FilterInputStream(source) {
-                private fun accept(value: Int) {
-                    require(--left >= 0 && value != 0 && !(previous == 60 && value == 33))
-                    previous = value
-                }
-                override fun read(): Int = super.read().also { if (it >= 0) { accept(it); crc.update(it) } }
-                override fun read(buf: ByteArray, off: Int, len: Int): Int {
-                    val n = super.read(buf,off,len)
-                    if (n > 0) {
-                        for (i in off until off+n) accept(buf[i].toInt())
-                        crc.update(buf,off,n)
+        parseCheckedXml(zip, entry, Handler(file))
+    }
+
+    companion object {
+        internal fun parseCheckedXml(zip: ZipFile, entry: java.util.zip.ZipEntry, handler: DefaultHandler) {
+            val crc = CRC32()
+            var left = entry.size
+            var previous = 0
+            zip.getInputStream(entry).buffered().use { source ->
+                // Only UTF-8 is supported. Reject DTDs, entities and alternate byte encodings
+                // before the parser sees the declaration, including across chunk boundaries.
+                val checked = object : FilterInputStream(source) {
+                    private fun accept(value: Int) {
+                        require(--left >= 0 && value != 0 && !(previous == 60 && value == 33))
+                        previous = value
                     }
-                    return n
+                    override fun read(): Int = super.read().also { if (it >= 0) { accept(it); crc.update(it) } }
+                    override fun read(buf: ByteArray, off: Int, len: Int): Int {
+                        val n = super.read(buf,off,len)
+                        if (n > 0) {
+                            for (i in off until off+n) accept(buf[i].toInt())
+                            crc.update(buf,off,n)
+                        }
+                        return n
+                    }
                 }
+                val parser = SAXParserFactory.newInstance().apply { isNamespaceAware = false }.newSAXParser()
+                parser.parse(InputSource(checked.reader(Charsets.UTF_8)), handler)
+                require(left == 0L && crc.value == entry.crc)
             }
-            val parser = SAXParserFactory.newInstance().apply { isNamespaceAware = false }.newSAXParser()
-            parser.parse(InputSource(checked.reader(Charsets.UTF_8)), Handler(file))
-            require(left == 0L && crc.value == entry.crc)
         }
     }
 
