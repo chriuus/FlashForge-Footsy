@@ -38,7 +38,7 @@ A build without the local profiles only opens and previews files. The app has on
 
 ## Roadmap
 
-Next: skipping a failed part. See [how Footsy compares](docs/PROJECT.md#compared-with-flash-studio-and-bambu-handy).
+Next: print speed and light, then timelapse. See [how Footsy compares](docs/PROJECT.md#compared-with-flash-studio-and-bambu-handy).
 
 Footsy is moving to [OrcaStudio Android](https://github.com/BaIanced/OrcaStudio-Android) and its upstream OrcaSlicer engine. The [developer-only engine test](engine/README.md) sliced nine reviewed converted plates on Android, including painted models with mixed filaments and gradients. See [comparison results and limitations](docs/ENGINE.md#converted-3mf-experiments). The existing section and wall views are frozen experiments. The layer preview uses Orca's generated toolpaths.
 
