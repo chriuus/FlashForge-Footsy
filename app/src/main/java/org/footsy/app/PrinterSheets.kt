@@ -170,7 +170,7 @@ internal class PrinterSheets(private val host: MainActivity) {
         ui.sheet("Fans") { close ->
             status.fan?.let { fan -> add(ui.setting(fan.name, say(fan)) {
                 close()
-                dial("Part cooling", if (file == null) null else "The file sets this fan again and again, often every layer. Your change lasts until the next time.",
+                dial("Part cooling", if (file == null) null else "The file sets this fan too, on some layers or on every layer. Your change lasts until then.",
                     fan.percent, 0..100, "%", 5, listOf("Off" to 0, "25%" to 25, "50%" to 50, "75%" to 75, "Max" to 100), { if (it == 0) "Turn the fan off" else "Set fan to $it%" }) {
                     if (it != fan.percent) host.watch.fan(it, file) }
             }) }
