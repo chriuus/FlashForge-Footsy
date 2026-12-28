@@ -94,6 +94,13 @@ class BedFitTest {
         assertNotNull(plates[1].warning())
         assertTrue(OffBed(huge).message!!.startsWith("Too large for your printer. A part here is 300 × 100 mm"))
         assertTrue(OffBed(box(0, 0, 300, 40)).message!!.contains("when it is turned"))
+        val long = box(0, 0, 300, 40)
+        val alone = Plate(1, listOf(long), null)
+        alone.turn(setOf(long), BedFit.turnToFit(long)!!)
+        alone.center(long)
+        assertEquals(256f, long.bounds.l + long.bounds.r, .01f); assertEquals(256f, long.bounds.b + long.bounds.t, .01f)
+        assertTrue(long.bounds.onBed() && !BedFit.tooLarge(long))
+        assertNull(BedFit.turnToFit(box(0, 0, 300, 200)))
         assertEquals(1, fit(listOf(box(0, 0, 50, 50, height = 300f))).size)
     }
 

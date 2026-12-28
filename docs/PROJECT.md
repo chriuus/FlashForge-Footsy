@@ -53,7 +53,7 @@ Evidence on 2026-12-27: the checker accepted 24 earlier OpenCreator slices from 
 | Opening files | A 3MF can be opened from the browser’s download or shared to Footsy. Recent models stay as private copies. |
 | Watching a print | Status, progress, time left, temperatures, spools and the camera while the app is open. The home screen and the full screen show the live stream, which stops when the app is left. The owner asked for pause and play, and for the video to pause by itself after about four minutes, like Handy and Flash Studio. A picture every three seconds, meant to spare the printer, looked broken to the owner next to Fluidd. |
 | Pause, resume, cancel | Through Moonraker’s own print endpoints, so OpenCreator’s macros do the work. Footsy asks first, checks that the same file is still printing, and sends an order once. If the answer is lost, it reads the status instead of repeating. Tested with a pretend printer only. |
-| Plate editing | Standard Orca editing on the phone: select several objects and drag them together, undo and redo, and turn printing on or off per object. Edits reach the converted file and mark an earlier slice as out of date. Implemented. Models that are off are left out of the copy, including their colors. Rotation, scaling, copies and automatic arranging are not built. The overlap warning still compares rectangles. |
+| Plate editing | Standard Orca editing on the phone: select several objects and drag them together, turn, resize and copy them, undo and redo, and turn printing on or off per object. Edits reach the converted file and mark an earlier slice as out of date. Implemented. Models that are off are left out of the copy, including their colors. Turning is around the upright axis only: laying a model on another side, mirroring, stretching one direction and arranging on demand are not built. The warning compares the real outlines from above. |
 | Failure detection | Footsy reads the status of the Creator 5 AI plugin (port 7180) during a print and warns once when it raises an alarm. It never changes the plugin’s settings, including photo sharing. Alerts with the app closed stay with the plugin and ntfy. |
 | Rows follow tools | A color is written on the project row of its chosen tool because Orca derives T numbers from rows. Recording the choice only in filament_map had no effect. |
 | Open development | Keep code and shareable fixtures in Git. Keep account data, machine addresses, private projects and signing material local. Maintain a separate desktop converter throughout. |
@@ -66,7 +66,7 @@ Looked at on the owner’s phone on 2026-12-27: Flash Studio 1.22.0 (its printer
 | --- | --- | --- | --- |
 | Pause, cancel, camera | Not seen, printer offline | Yes | Yes |
 | Infill and wall count | Yes, with speed and strength bars | Not on the pages seen | Yes, also the pattern |
-| Rotate, scale, copy a model | Yes | Copies only | **Missing** (move only) |
+| Rotate, scale, copy a model | Yes | Copies only | Yes, turning flat on the bed only |
 | Change a part’s color | Yes | In its 3D preview | By tool, not by part |
 | Skip a failed part while printing | Yes, set before the print | Yes | **Missing** |
 | Timelapse | Yes | Yes, with a library | **Missing** |
@@ -79,7 +79,7 @@ Looked at on the owner’s phone on 2026-12-27: Flash Studio 1.22.0 (its printer
 | More than four colors | Not seen | Not seen | Yes |
 | Real layer preview, any 3MF, no account | Not seen | Not seen | Yes |
 
-Planned order: rotate, scale and copy; skip a part; speed and light; timelapse; MakerWorld built in. Skipping, speed, light and timelapse need commands that Footsy does not send today, so each one needs a review against OpenCreator’s documentation first.
+Planned order: skip a part; speed and light; timelapse; MakerWorld built in. Skipping, speed, light and timelapse need commands that Footsy does not send today, so each one needs a review against OpenCreator’s documentation first.
 
 ## The intended phone workflow
 

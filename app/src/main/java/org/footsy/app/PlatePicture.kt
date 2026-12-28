@@ -68,7 +68,7 @@ internal object PlatePicture {
             renderer.rows = rows.map { it.copy(hex = visible(it.hex)) }
             renderer.onSurfaceCreated(null, null)
             renderer.onSurfaceChanged(null, SIDE, SIDE)
-            renderer.frame = Frame(models.flatMap { m -> m.parts.map { Piece(it, m.dx, m.dy, null) } }, YAW, TILT, zoom, 512f,
+            renderer.frame = Frame(models.flatMap { m -> m.parts.map { Piece(it, m.pose) } }, YAW, TILT, zoom, 512f,
                 panX = cos(YAW) * dx + sin(YAW) * dy, panY = -sin(YAW) * dx + cos(YAW) * dy)
             renderer.onDrawFrame(null)
             GLES30.glReadPixels(0, 0, SIDE, SIDE, GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE, pixels)

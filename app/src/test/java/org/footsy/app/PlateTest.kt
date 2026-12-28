@@ -124,6 +124,122 @@ class PlateTest {
         assertFalse(plate.canRedo) // A new edit drops the old future.
     }
 
+    /** A real triangle: a long side of 60 mm and a short one of 20 mm, from 40, 50. */
+    private fun wedge(): Placement {
+        val data = ByteBuffer.allocateDirect(24).order(java.nio.ByteOrder.nativeOrder())
+        for ((x,y) in listOf(40 to 50,100 to 50,40 to 70)) data.putShort((x*64).toShort()).putShort((y*64).toShort()).putShort(0).putShort(1)
+        data.flip()
+        val box = Bounds(40f,50f,100f,70f,10f)
+        return Placement(listOf(Mesh(data,box,setOf(1),1)),box)
+    }
+    private fun same(l: Float, b: Float, r: Float, t: Float, now: Bounds) =
+        assertArrayEquals(floatArrayOf(l,b,r,t),floatArrayOf(now.l,now.b,now.r,now.t),.02f)
+
+    @Test fun turnsAroundTheMiddleAndKnowsTheRealOutline() {
+        val a = wedge()
+        val plate = Plate(1,listOf(a),null)
+        val start = plate.arrangement()
+        plate.edit { plate.turn(setOf(a),90f) }
+        same(60f,30f,80f,90f,a.bounds)
+        // The corner at 40, 50 is now on the right at the bottom.
+        assertEquals(80f,a.pose.x(40f,50f),.001f); assertEquals(30f,a.pose.y(40f,50f),.001f)
+        plate.edit { plate.turn(setOf(a),-45f) }
+        // The outline only has three corners, so its box is smaller than the turned box of the start.
+        same(70-40/1.41421f,60-40/1.41421f,70+40/1.41421f,60+20/1.41421f,a.bounds)
+        repeat(7) { plate.edit { plate.turn(setOf(a),45f) } }
+        assertEquals(0f,a.turn); same(40f,50f,100f,70f,a.bounds)
+        repeat(9) { plate.undo() }
+        assertEquals(start,plate.arrangement())
+        plate.redo()
+        assertEquals(90f,a.turn)
+        plate.reset()
+        assertEquals(start,plate.arrangement())
+        assertFalse(a.changed)
+    }
+
+    @Test fun resizesUpToTheBedAndStaysOnIt() {
+        val a = wedge()
+        val plate = Plate(1,listOf(a),null)
+        assertFalse(plate.resize(setOf(a),1.5f))
+        same(25f,45f,115f,75f,a.bounds)
+        assertEquals(15f,a.bounds.height,.001f)
+        assertTrue(plate.resize(setOf(a),10f))
+        assertTrue(a.bounds.onBed() && a.bounds.r-a.bounds.l > 255.9f)
+        plate.resize(setOf(a),.0001f)
+        assertEquals(.05f,a.size,.0001f)
+        // Several models keep their distance in proportion.
+        val b = block(10f,10f,1); val c = block(50f,10f,2)
+        val pair = Plate(1,listOf(b,c),null)
+        pair.resize(setOf(b,c),2f)
+        same(0f,0f,40f,40f,b.bounds); same(80f,0f,120f,40f,c.bounds)
+        pair.turn(setOf(b,c),180f)
+        same(80f,0f,120f,40f,b.bounds); same(0f,0f,40f,40f,c.bounds)
+    }
+
+    @Test fun copiesFindAFreePlaceAndCanBeUndone() {
+        val a = block(100f,100f,1); val b = block(130f,100f,2)
+        val tower = Placement(emptyList(),Bounds(200f,200f,230f,232f,10f),true)
+        val plate = Plate(1,listOf(a,b),tower)
+        val start = plate.arrangement()
+        fun copy(items: Set<Placement>): Set<Placement>? { var made: Set<Placement>? = null; plate.edit { made = plate.duplicate(items) }; return made }
+        val c = copy(setOf(a))!!.single()
+        assertTrue(c.original === a && c.on && c.bounds.onBed())
+        assertEquals(20f,c.bounds.r-c.bounds.l,.01f)
+        assertNull(plate.warning())
+        plate.edit { plate.turn(setOf(c),30f) }
+        val d = copy(setOf(c))!!.single()
+        assertTrue(d.original === a && d.turn == 30f)
+        val both = copy(setOf(a,b))!!
+        assertEquals(2,both.size)
+        assertEquals(6,plate.objects.size)
+        assertNull(plate.warning())
+        assertEquals(setOf(1,2),plate.colors)
+        assertEquals(2,plate.content.size)
+        val twin = plate.frozen()
+        assertEquals(plate.arrangement(),twin.arrangement())
+        assertTrue(twin.objects.all { it.original == null || it.original in twin.objects })
+        repeat(4) { plate.undo() }
+        assertEquals(start,plate.arrangement()); assertEquals(listOf(a,b),plate.objects)
+        plate.redo()
+        assertEquals(listOf(a,b,c),plate.objects)
+        // Another future: the old copies stay away.
+        val e = copy(setOf(b))!!.single()
+        assertEquals(listOf(a,b,c,e),plate.objects)
+        assertNotEquals(plate.arrangement(),twin.arrangement())
+        plate.edit { c.gone = true }
+        assertEquals(listOf(a,b,e),plate.objects)
+        plate.reset()
+        assertEquals(start,plate.arrangement())
+        plate.undo()
+        assertEquals(listOf(a,b,e),plate.objects)
+        // Every copy that fits stands free, and a full plate says no.
+        var count = 0
+        while (copy(setOf(a)) != null) { count++; assertNull(plate.warning()) }
+        assertTrue("$count",count in 40..100)
+        assertTrue(plate.objects.all { it.bounds.onBed() })
+        val large = Bounds(0f,0f,256f,200f,5f).let { Placement(listOf(Mesh(ByteBuffer.allocate(0),it,setOf(1),1)),it) }
+        assertNull(Plate(1,listOf(large),null).duplicate(setOf(large)))
+    }
+
+    @Test fun onlyRealOutlinesTouch() {
+        // Two wedges whose boxes overlap, with free space between the slopes.
+        val a = wedge(); val b = wedge()
+        val plate = Plate(1,listOf(a,b),null)
+        plate.turn(setOf(b),180f)
+        plate.edit { b.dx += 8f; b.dy += 8f }
+        assertTrue(a.bounds.overlaps(b.bounds)); assertNull(plate.warning())
+        plate.edit { b.dx -= 12f; b.dy -= 12f }
+        assertNotNull(plate.warning())
+        // Free on paper, but close enough to fuse.
+        val c = block(10f,10f,1); val d = block(30.3f,10f,1)
+        val pair = Plate(1,listOf(c,d),null)
+        assertNull(pair.warning()) // The author's own spacing.
+        pair.edit { d.dy += 1f }
+        assertNotNull(pair.warning())
+        pair.edit { d.dx += 3f }
+        assertNull(pair.warning())
+    }
+
     @Test fun modelsThatAreOffDoNotCount() {
         val a = block(10f,10f,1); val off = block(15f,15f,2,false)
         val plate = Plate(1,listOf(a,off),null)

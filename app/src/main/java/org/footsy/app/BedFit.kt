@@ -1,9 +1,7 @@
 package org.footsy.app
 
 import kotlin.math.ceil
-import kotlin.math.cos
 import kotlin.math.floor
-import kotlin.math.sin
 
 /**
  * Brings plates that were laid out for a larger printer onto the 256 mm bed. The author's arrangement stays when it
@@ -43,24 +41,50 @@ internal object BedFit {
         return project.copy(plates = plates + extra.sortedBy { it.number })
     }
 
-    fun tooLarge(p: Placement) = p.initial.run { r - l > BED || t - b > BED || height > BED }
+    fun tooLarge(p: Placement) = p.bounds.run { r - l > BED || t - b > BED || height > BED }
 
-    /** Whether a model that is [tooLarge] would fit at another angle, for example a long one across the corners. */
-    fun fitsTurned(p: Placement): Boolean {
-        if (p.initial.height > BED || p.parts.isEmpty() || p.parts.any { it.data.capacity() < 24 }) return false
-        return (2..88 step 2).any { angle ->
-            val c = cos(Math.toRadians(angle.toDouble())); val s = sin(Math.toRadians(angle.toDouble()))
-            var l = 1e9; var r = -1e9; var b = 1e9; var t = -1e9
-            for (mesh in p.parts) {
-                val data = mesh.data.duplicate().order(java.nio.ByteOrder.nativeOrder()).asShortBuffer()
-                for (i in 0 until data.limit() / 4) {
-                    val x = data[i * 4] / 64.0; val y = data[i * 4 + 1] / 64.0
-                    val u = x * c - y * s; val v = x * s + y * c
-                    l = minOf(l, u); r = maxOf(r, u); b = minOf(b, v); t = maxOf(t, v)
-                }
-            }
-            r - l <= BED - 1 && t - b <= BED - 1
-        }
+    /** The turn that makes a model fit when it is [tooLarge] the way it lies, for example a long one across the corners. */
+    fun turnToFit(p: Placement): Float? {
+        if (p.bounds.height > BED) return null
+        fun span(angle: Int) = p.turned(angle.toFloat()).run { maxOf(r - l, t - b) }
+        return (1..89).minBy(::span).takeIf { span(it) <= BED - 1 }?.toFloat()
+    }
+
+    /** The area under one model at its angle and size. */
+    internal class Outline(model: Placement, box: Bounds, pose: Pose) {
+        val left = floor(box.l)
+        val bottom = floor(box.b)
+        val mask = Mask(ceil(box.r - left).toInt().coerceAtLeast(1), ceil(box.t - bottom).toInt().coerceAtLeast(1))
+            .also { it.draw(model, left, bottom, box, pose) }
+    }
+    private fun Placement.cellX() = floor(outline.left + dx + .5f).toInt()
+    private fun Placement.cellY() = floor(outline.bottom + dy + .5f).toInt()
+
+    /** Whether two models cover the same area or have less than about 1 mm between them, where they could fuse. */
+    fun touch(a: Placement, b: Placement): Boolean {
+        val near = a.bounds.run { Bounds(l - 1, this.b - 1, r + 1, t + 1, height) }
+        return near.overlaps(b.bounds) && (-1..1).any { y -> (-1..1).any { x ->
+            a.outline.mask.meets(b.outline.mask, b.cellX() - a.cellX() + x, b.cellY() - a.cellY() + y) } }
+    }
+
+    /** How far a copy of [models] has to move to stand free of [others], as near as possible. */
+    fun room(models: List<Placement>, others: List<Placement>): Pair<Float, Float>? {
+        val left = floor(models.minOf { it.bounds.l }).toInt()
+        val bottom = floor(models.minOf { it.bounds.b }).toInt()
+        val width = ceil(models.maxOf { it.bounds.r }).toInt() - left
+        val depth = ceil(models.maxOf { it.bounds.t }).toInt() - bottom
+        if (width > BED || depth > BED) return null
+        val group = Mask(width, depth)
+        for (p in models) group.stamp(p.outline.mask, p.cellX() - left, p.cellY() - bottom, 0)
+        val ex = minOf(EDGE, (BED - width) / 2)
+        val ey = minOf(EDGE, (BED - depth) / 2)
+        val places = (ey..BED - depth - ey).flatMap { y -> (ex..BED - width - ex).map { x -> x - left to y - bottom } }
+            .sortedWith(compareBy({ (x, y) -> x * x + y * y }, { (x, _) -> -x }, { (_, y) -> -y }))
+        return GAPS.firstNotNullOfOrNull { gap ->
+            val used = Mask(BED, BED)
+            for (p in others) used.stamp(p.outline.mask, p.cellX(), p.cellY(), gap)
+            places.firstOrNull { (x, y) -> !used.meets(group, left + x, bottom + y) }
+        }?.let { (x, y) -> x.toFloat() to y.toFloat() }
     }
 
     /** Moves the models and returns them by plate. A model that is larger than the bed gets a plate of its own. */
@@ -155,7 +179,7 @@ internal object BedFit {
     }
 
     /** Area seen from above in 1 mm cells, 64 cells to a word. Covers at least the real outline. */
-    private class Mask(val width: Int, val depth: Int) {
+    internal class Mask(val width: Int, val depth: Int) {
         private val words = (width + 63) / 64
         private val bits = LongArray(words * depth)
         val area get() = bits.sumOf { it.countOneBits() }
@@ -201,10 +225,11 @@ internal object BedFit {
             }
         }
 
-        fun draw(model: Placement, left: Float, bottom: Float) {
+        fun draw(model: Placement, left: Float, bottom: Float, box: Bounds? = null, pose: Pose = Pose()) {
+            if (model.parts.isEmpty()) with(box ?: model.initial) { fill(floor(l - left).toInt(), floor(b - bottom).toInt(), ceil(r - left).toInt(), ceil(t - bottom).toInt()) }
             for (mesh in model.parts) {
                 if (mesh.data.capacity() < 24) {
-                    with(mesh.bounds) { fill(floor(l - left).toInt(), floor(b - bottom).toInt(), ceil(r - left).toInt(), ceil(t - bottom).toInt()) }
+                    with(box ?: mesh.bounds) { fill(floor(l - left).toInt(), floor(b - bottom).toInt(), ceil(r - left).toInt(), ceil(t - bottom).toInt()) }
                     continue
                 }
                 val data = mesh.data.duplicate().order(java.nio.ByteOrder.nativeOrder()).asShortBuffer()
@@ -214,7 +239,10 @@ internal object BedFit {
                 for (i in 0 until data.limit() / 12) {
                     data.position(i * 12)
                     data.get(v)
-                    for (k in 0..2) { x[k] = v[k * 4] / 64f - left; y[k] = v[k * 4 + 1] / 64f - bottom }
+                    for (k in 0..2) {
+                        val px = v[k * 4] / 64f; val py = v[k * 4 + 1] / 64f
+                        x[k] = pose.x(px, py) - left; y[k] = pose.y(px, py) - bottom
+                    }
                     triangle(x, y)
                 }
             }

@@ -67,6 +67,15 @@ M73 P100 R0
     private fun check(text: String, tools: Set<Int> = setOf(0, 1), family: String = "PLA", sublayers: Boolean = false) =
         GcodeCheck.run(text.toByteArray().inputStream(), tools, family, sublayers)
 
+    @Test fun outlinesAtTheEdgeOfTheBed() {
+        val plain = "POLYGON=[[100,100],[120,100],[120,120],[100,100]]"
+        assertTrue(plain in good)
+        val edge = check(good.replace(plain, "POLYGON=[[22.6548,21.2132],[43.868,4e-06],[256,-3.81e-06],[22.6548,21.2132]]"))
+        assertTrue(edge.problems.toString(), edge.passed)
+        for (bad in listOf("[[1e+06,2],[3,4]]", "[[1e06,2],[3,4]]", "[[1,e-06],[3,4]]", "[[1e-06M112,2],[3,4]]", "[[1e-,2],[3,4]]"))
+            assertFalse(bad, check(good.replace(plain, "POLYGON=$bad")).passed)
+    }
+
     @Test fun acceptsWhatOrcaWrites() {
         val result = check(good)
         assertEquals(emptyList<String>(), result.problems)

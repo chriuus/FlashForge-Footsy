@@ -246,6 +246,27 @@ class CreatorExportTest : InstrumentationTestCase() {
                 assertEquals(2,xml.split("<model_instance>").size-1)
                 assertFalse(xml.contains("""<object id="3">"""))
             }
+            // Turn, resize and copy it. The copies are more of the same object, and every plate stays readable.
+            second.edit { second.turn(setOf(second.objects[0]),90f); second.resize(setOf(second.objects[0]),2f) }
+            second.edit { second.duplicate(setOf(second.objects[0]))!! }
+            val copied = second.objects.last()
+            second.edit { second.turn(setOf(copied),45f) }
+            val layout = second.printing.map { it.bounds }
+            assertEquals(3,layout.size)
+            for (number in listOf(2,null)) {
+                val made = CreatorArchive.rebuild(input,project,target,job,null,number)
+                for (text in listOf("Turned 2 models.","Resized 2 models.","Copied 1 model.")) assertTrue(made.notes.toString(),text in made.notes)
+                val read = ProjectReader.inspectFile(made.file).plates.last().objects.map { it.bounds }
+                // The writer puts a copy right after its original.
+                for ((want,got) in listOf(layout[0],layout[2],layout[1]).zip(read)) assertTrue("$number $want $got",
+                    listOf(want.l-got.l,want.b-got.b,want.r-got.r,want.t-got.t,want.height-got.height).all { kotlin.math.abs(it) < .03f })
+                ZipFile(made.file).use { zip ->
+                    val xml = zip.getInputStream(zip.getEntry("Metadata/model_settings.config")).reader().readText()
+                    val ids = Regex("""key="object_id" value="4"/>.*?key="instance_id" value="([0-9]+)"""",RegexOption.DOT_MATCHES_ALL).findAll(xml).map { it.groupValues[1] }.toList()
+                    assertEquals(if (number == null) listOf("0","1","2") else listOf("0","1"),ids)
+                }
+            }
+            second.undo(); second.undo(); second.undo()
             second.edit { second.objects.forEach { it.on = false } }
             assertTrue(runCatching { index.on(project.frozen()).plan(2) }.exceptionOrNull() is NothingToPrint)
             assertEquals(1,index.on(project.frozen()).plan(1).selection!!.number)

@@ -28,7 +28,7 @@ class RenderBench : InstrumentationTestCase() {
             val renderer = BedRenderer(p)
             renderer.onSurfaceCreated(null,null)
             renderer.onSurfaceChanged(null,1080,1440)
-            val parts = meshes.map { Piece(it,0f,0f,null) }
+            val parts = meshes.map { Piece(it) }
             fun timedFrame(i: Int): Long {
                 renderer.frame = Frame(parts,i*.05f,.65f,1f,512f)
                 return measureNanoTime {

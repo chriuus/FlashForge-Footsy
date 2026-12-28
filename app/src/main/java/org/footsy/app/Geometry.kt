@@ -145,47 +145,154 @@ internal fun Gradient.weights(): DoubleArray {
 /** Where a model came from in the file: its build item and every mesh resource it needs. */
 class Source(val obj: Int, val instance: Int, val resources: Map<String, Set<Int>>)
 
-class Placement(val parts: List<Mesh>, val initial: Bounds, val tower: Boolean = false,
-                internal val source: Source? = null, private val printed: Boolean = true) {
+/** Turned by an angle, scaled by [size] and moved to [x], [y]. [a] and [b] are cosine and sine times the size. */
+internal class Pose(val a: Float = 1f, val b: Float = 0f, val x: Float = 0f, val y: Float = 0f, val size: Float = 1f) {
+    fun x(px: Float, py: Float) = a*px - b*py + x
+    fun y(px: Float, py: Float) = b*px + a*py + y
+}
+
+/** The outline of a model from above as a few points, so its box is known at any angle without reading the mesh again. */
+internal class Form(private val parts: List<Mesh>, private val initial: Bounds) {
+    private val corners: FloatArray by lazy {
+        if (parts.isEmpty() || parts.any { it.data.capacity() < 24 }) with(initial) { floatArrayOf(l,b,r,b,r,t,l,t) } else {
+            // The mesh is stored in steps of 1/64 mm. Only the outermost points of every step can be corners.
+            val low = IntArray(65536) { Int.MAX_VALUE }
+            val high = IntArray(65536) { Int.MIN_VALUE }
+            for (part in parts) {
+                val data = part.data.duplicate().order(ByteOrder.nativeOrder()).asShortBuffer()
+                for (i in 0 until data.limit()/4) {
+                    val x = data[i*4].toInt(); val y = data[i*4+1]+32768
+                    if (x < low[y]) low[y] = x
+                    if (x > high[y]) high[y] = x
+                }
+            }
+            val points = (0..65535).filter { low[it] <= high[it] }
+            fun side(x: IntArray, way: Int): List<Pair<Long,Long>> {
+                val out = mutableListOf<Pair<Long,Long>>()
+                for (y in points) {
+                    val p = x[y].toLong() to y-32768L
+                    while (out.size > 1) {
+                        val (ax,ay) = out[out.size-2]; val (bx,by) = out.last()
+                        if (((bx-ax)*(p.second-ay) - (by-ay)*(p.first-ax))*way > 0) break
+                        out.removeAt(out.lastIndex)
+                    }
+                    out.add(p)
+                }
+                return out
+            }
+            (side(low,-1)+side(high,1)).flatMap { listOf(it.first/64f,it.second/64f) }.toFloatArray()
+        }
+    }
+
+    /** The box around the model at another angle and size, around the middle of its first box. */
+    fun box(turn: Float, size: Float): Bounds {
+        val x = (initial.l+initial.r)/2; val y = (initial.b+initial.t)/2
+        if (turn == 0f) return Bounds(x+(initial.l-x)*size,y+(initial.b-y)*size,x+(initial.r-x)*size,y+(initial.t-y)*size,initial.height*size)
+        val angle = Math.toRadians(turn.toDouble())
+        val c = cos(angle)*size; val s = sin(angle)*size
+        var l = 1e9; var r = -1e9; var b = 1e9; var t = -1e9
+        for (i in corners.indices step 2) {
+            val px = corners[i].toDouble()-x; val py = corners[i+1].toDouble()-y
+            val u = c*px - s*py; val v = s*px + c*py
+            l = min(l,u); r = max(r,u); b = min(b,v); t = max(t,v)
+        }
+        return Bounds((x+l).toFloat(),(y+b).toFloat(),(x+r).toFloat(),(y+t).toFloat(),initial.height*size)
+    }
+}
+
+/** A model on the plate. [original] is the model in the file when Footsy made this copy. */
+class Placement internal constructor(val parts: List<Mesh>, val initial: Bounds, val tower: Boolean = false,
+                internal val source: Source? = null, private val printed: Boolean = true,
+                internal val original: Placement? = null, private val form: Form = Form(parts,initial)) {
     var dx = 0f
         internal set
     var dy = 0f
         internal set
+    /** Degrees to the left, seen from above, around the middle of the model. */
+    var turn = 0f
+        internal set
+    /** Compared to the file. The bottom stays on the bed. */
+    var size = 1f
+        internal set
     /** Models that are off stay on the plate but are left out of copies and slices. */
     var on = printed
         internal set
-    val bounds get() = initial.offset(dx,dy)
+    /** A copy that was taken away again. It stays known, so that this can be undone. */
+    internal var gone = false
+    internal val middleX = (initial.l+initial.r)/2
+    internal val middleY = (initial.b+initial.t)/2
+    /** The box without the move. */
+    private var shape = initial
+    private var shaped = 0f to 1f
+    private fun shape(): Bounds {
+        if (shaped.first != turn || shaped.second != size) {
+            shape = if (turn == 0f && size == 1f) initial else form.box(turn,size)
+            shaped = turn to size
+            drawn = null
+        }
+        return shape
+    }
+    val bounds get() = shape().offset(dx,dy)
+    /** The box after turning this model by [degrees] more. */
+    internal fun turned(degrees: Float) = form.box(turn+degrees,size)
+    internal val pose get() = pose(dx,dy)
+    private fun pose(x: Float, y: Float): Pose {
+        if (turn == 0f && size == 1f) return Pose(x = x, y = y)
+        val angle = Math.toRadians(turn.toDouble())
+        val a = cos(angle)*size; val b = sin(angle)*size
+        return Pose(a.toFloat(),b.toFloat(),(middleX-a*middleX+b*middleY+x).toFloat(),(middleY-b*middleX-a*middleY+y).toFloat(),size)
+    }
+    private var drawn: BedFit.Outline? = null
+    /** The area it covers, without the move. */
+    internal val outline: BedFit.Outline get() {
+        val box = shape()
+        return drawn ?: BedFit.Outline(this,box,pose(0f,0f)).also { drawn = it }
+    }
     fun move(x: Float, y: Float) {
-        dx = if (initial.r-initial.l <= 256) (dx+x).coerceIn(-initial.l,256-initial.r) else dx
-        dy = if (initial.t-initial.b <= 256) (dy+y).coerceIn(-initial.b,256-initial.t) else dy
+        val box = shape()
+        dx = if (box.r-box.l <= 256) (dx+x).coerceIn(-box.l,256-box.r) else dx
+        dy = if (box.t-box.b <= 256) (dy+y).coerceIn(-box.b,256-box.t) else dy
     }
     /** Where it starts. Not zero when Footsy had to bring the layout onto the bed. */
     private var homeX = 0f
     private var homeY = 0f
     internal fun settle() { homeX = dx; homeY = dy }
     /** Not the way the file was opened any more. */
-    val changed get() = dx != homeX || dy != homeY || on != printed
-    internal fun reset() { dx = homeX; dy = homeY; on = printed }
-    internal fun copy() = Placement(parts,initial,tower,source,printed).also {
+    val changed get() = original != null || dx != homeX || dy != homeY || turn != 0f || size != 1f || on != printed
+    internal fun reset() { dx = homeX; dy = homeY; turn = 0f; size = 1f; on = printed; gone = original != null }
+    private fun like(other: Placement) { dx = other.dx; dy = other.dy; turn = other.turn; size = other.size; on = other.on; gone = other.gone }
+    /** The same model in a private plate. */
+    internal fun copy(of: Placement? = null) = Placement(parts,initial,tower,source,printed,of,form).also {
         it.dx = homeX; it.dy = homeY; it.settle()
-        it.dx = dx; it.dy = dy; it.on = on
+        it.like(this)
+    }
+    /** Another one of this model for the same plate. */
+    internal fun duplicate(x: Float, y: Float) = Placement(parts,initial,false,source,true,original ?: this,form).also {
+        it.like(this)
+        it.dx += x; it.dy += y
     }
 }
 
 /** Every edit on one plate as plain values, for undo and to recognize an outdated slice. */
-internal data class Arrangement(val models: List<Place>, val tower: Place?) {
-    data class Place(val dx: Float, val dy: Float, val on: Boolean = true)
+internal data class Arrangement(val models: List<Place?>, val tower: Place?) {
+    /** [of] is the model that this is a copy of. */
+    data class Place(val dx: Float, val dy: Float, val on: Boolean = true, val turn: Float = 0f, val size: Float = 1f, val of: Int? = null)
 }
 
 /** [from] is the plate in the file. Several plates can come from one when it did not fit, which [note] explains. */
-class Plate(val number: Int, val objects: List<Placement>, private val estimate: Placement?,
+class Plate(val number: Int, models: List<Placement>, private val estimate: Placement?,
             internal val from: Int = number, internal val note: String? = null) {
+    /** The models of the file, then every copy that was made here. */
+    private val all = models.toMutableList()
+    val objects: List<Placement> get() = all.filter { !it.gone }
     /** A plate that prints with one tool has no tower. */
     internal var towered = true
     val tower get() = estimate?.takeIf { towered }
     var showTower = estimate != null
     val visible get() = tower?.takeIf { showTower }?.let { objects + it } ?: objects
     val printing get() = objects.filter { it.on }
+    /** Which models print, no matter where or how often. Colors depend on nothing else. */
+    internal val content get() = printing.map { it.parts }.toSet()
     val colors get() = printing.flatMap { it.parts }.flatMap { it.colors }.toSortedSet()
     fun spools(project: Project) = colors.flatMap { id ->
         project.rows[id-1].recipe?.ids ?: listOf(id)
@@ -194,24 +301,25 @@ class Plate(val number: Int, val objects: List<Placement>, private val estimate:
         val items = visible.filter { it.on }
         if (objects.none { it.on }) return "Everything on this plate is turned off"
         if (items.any { !it.bounds.onBed() }) return "Something is outside the printable area"
-        // Boxes can overlap where the models do not. The author's own spacing is trusted until something moves, and a copy finds a free place for the tower.
+        // The author's own spacing is trusted until something moves, and a copy finds a free place for the tower.
         fun moved(p: Placement) = p.changed
-        if (items.indices.any { i -> (0 until i).any { (moved(items[it]) || moved(items[i])) && items[it].bounds.overlaps(items[i].bounds) } })
+        if (items.indices.any { i -> (0 until i).any { (moved(items[it]) || moved(items[i])) && BedFit.touch(items[it],items[i]) } })
             return "Models may be too close together"
         return null
     }
 
     internal fun arrangement(): Arrangement {
-        fun place(p: Placement) = Arrangement.Place(p.dx,p.dy,p.on)
-        return Arrangement(objects.map(::place),tower?.let(::place))
+        fun place(p: Placement) = Arrangement.Place(p.dx,p.dy,p.on,p.turn,p.size,p.original?.let(all::indexOf))
+        return Arrangement(all.map { p -> if (p.gone) null else place(p) }.dropLastWhile { it == null },tower?.let(::place))
     }
     private fun apply(state: Arrangement) {
-        fun put(p: Placement, to: Arrangement.Place) { p.dx = to.dx; p.dy = to.dy; p.on = to.on }
-        objects.zip(state.models).forEach { (p,to) -> put(p,to) }
+        fun put(p: Placement, to: Arrangement.Place) { p.dx = to.dx; p.dy = to.dy; p.on = to.on; p.turn = to.turn; p.size = to.size }
+        all.forEachIndexed { i,p -> state.models.getOrNull(i).let { to -> p.gone = to == null; if (to != null) put(p,to) } }
         state.tower?.let { to -> estimate?.let { put(it,to) } }
     }
     /** A private copy for a background job, so later edits cannot change work in progress. */
-    internal fun frozen() = Plate(number,objects.map { it.copy() },estimate?.copy(),from,note).also { it.towered = towered; it.showTower = showTower }
+    internal fun frozen() = Plate(number,mutableMapOf<Placement,Placement>().let { twins ->
+        all.map { p -> p.copy(p.original?.let(twins::get)).also { twins[p] = it } } },estimate?.copy(),from,note).also { it.towered = towered; it.showTower = showTower }
 
     private val undone = ArrayDeque<Arrangement>()
     private val done = ArrayDeque<Arrangement>()
@@ -232,7 +340,7 @@ class Plate(val number: Int, val objects: List<Placement>, private val estimate:
     fun undo() { done.removeLastOrNull()?.let { undone.addLast(arrangement()); apply(it) } }
     fun redo() { undone.removeLastOrNull()?.let { done.addLast(arrangement()); apply(it) } }
     fun reset() {
-        edit { objects.forEach { it.reset() }; estimate?.reset() }
+        edit { all.forEach { it.reset() }; estimate?.reset() }
         showTower = estimate != null
     }
 
@@ -245,6 +353,52 @@ class Plate(val number: Int, val objects: List<Placement>, private val estimate:
         val dx = limit(x,boxes.maxOf { -it.l },boxes.minOf { 256-it.r })
         val dy = limit(y,boxes.maxOf { -it.b },boxes.minOf { 256-it.t })
         items.forEach { it.dx += dx; it.dy += dy }
+    }
+
+    /** Runs [change] with the common middle of [items], and brings them back onto the bed where that is possible. */
+    private fun around(items: Set<Placement>, change: (Placement, Float, Float) -> Unit) {
+        val x = items.map { it.middleX+it.dx }.average().toFloat()
+        val y = items.map { it.middleY+it.dy }.average().toFloat()
+        items.forEach { change(it,x,y) }
+        drag(items,arrangement(),0f,0f)
+    }
+    /** Turns [items] to the left as one group. */
+    internal fun turn(items: Set<Placement>, degrees: Float) = around(items) { p,x,y ->
+        val angle = Math.toRadians(degrees.toDouble())
+        val px = p.middleX+p.dx-x; val py = p.middleY+p.dy-y
+        p.dx = (x+cos(angle)*px-sin(angle)*py-p.middleX).toFloat()
+        p.dy = (y+sin(angle)*px+cos(angle)*py-p.middleY).toFloat()
+        p.turn = (((p.turn+degrees)*100).roundToInt()/100f).mod(360f)
+    }
+    /** Makes [items] larger or smaller as one group, up to the size of the bed. Returns whether that limit was reached. */
+    internal fun resize(items: Set<Placement>, factor: Float): Boolean {
+        val boxes = items.map { it.bounds }
+        val span = maxOf(boxes.maxOf { it.r }-boxes.minOf { it.l },boxes.maxOf { it.t }-boxes.minOf { it.b },boxes.maxOf { it.height })
+        val most = (256/span*.9999f).coerceAtLeast(1f)
+        val by = factor.coerceAtMost(most).coerceAtLeast(items.maxOf { SMALLEST/it.size }.coerceAtMost(1f))
+        around(items) { p,x,y ->
+            p.dx = x+(p.middleX+p.dx-x)*by-p.middleX
+            p.dy = y+(p.middleY+p.dy-y)*by-p.middleY
+            p.size = (p.size*by*1e5f).roundToInt()/1e5f
+        }
+        return factor > most
+    }
+    /** Puts a model that has the plate for itself in the middle of the bed. */
+    internal fun center(item: Placement) {
+        if (printing.singleOrNull() !== item) return
+        val box = item.bounds
+        if (box.onBed()) item.move(128-(box.l+box.r)/2,128-(box.b+box.t)/2)
+    }
+    /** Puts a copy of [items] on the nearest free place. Null when there is none. */
+    internal fun duplicate(items: Set<Placement>): Set<Placement>? {
+        if (objects.size+items.size > MOST) return null
+        val models = objects.filter { it in items }
+        val (x,y) = BedFit.room(models,(printing+models).distinct()+listOfNotNull(tower)) ?: return null
+        return models.map { it.duplicate(x,y) }.also(all::addAll).toSet()
+    }
+    private companion object {
+        const val SMALLEST = .05f
+        const val MOST = 100
     }
 }
 

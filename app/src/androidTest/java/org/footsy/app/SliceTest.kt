@@ -222,6 +222,53 @@ class SliceTest : InstrumentationTestCase() {
         }
     }
 
+    fun testTurnedResizedAndCopiedModelsReachTheSlicedFile() {
+        if (!SliceEngine.available(context)) return
+        withProject(2, 12) { project, export ->
+            val plate = project.plates.single()
+            val (wide, thin) = plate.objects
+            // The second block is 12 mm deep, 6 mm wide and lies the other way after a quarter turn.
+            plate.edit { plate.turn(setOf(thin), 90f) }
+            plate.edit { plate.resize(setOf(wide), 1.5f) }
+            lateinit var copy: Placement
+            plate.edit { copy = plate.duplicate(setOf(wide))!!.single() }
+            plate.edit { plate.turn(setOf(copy), 45f) }
+            assertNull(plate.warning())
+            start(project, export, 1, 2)
+            instrumentation.runOnMainSync { assertTrue(SliceJobs.input!!.fits(project)); plate.undo(); assertFalse(SliceJobs.input!!.fits(project)); plate.redo(); assertTrue(SliceJobs.input!!.fits(project)) }
+            val state = await()
+            assertTrue(state.toString(), state is SliceJobs.Done)
+            val done = state as SliceJobs.Done
+            assertTrue(done.printable)
+            // The larger ones are 18 mm tall.
+            assertEquals(90, done.report.layers)
+            val paths = LayerPaths.open(done.paths!!)
+            fun boxes(layer: Int): List<FloatArray> = plate.printing.map { model ->
+                val data = paths.records(layer)
+                val b = model.bounds
+                val box = floatArrayOf(999f, 999f, -999f, -999f)
+                for (i in 0 until paths.count(layer)) {
+                    val at = i * LayerPaths.RECORD
+                    if (data.get(at + 15).toInt() !in 1..2) continue
+                    val x = (data.getShort(at).toInt() and 65535) / 256f; val y = (data.getShort(at + 2).toInt() and 65535) / 256f
+                    if (x < b.l - 1 || x > b.r + 1 || y < b.b - 1 || y > b.t + 1) continue
+                    box[0] = minOf(box[0], x); box[1] = minOf(box[1], y); box[2] = maxOf(box[2], x); box[3] = maxOf(box[3], y)
+                }
+                box
+            }
+            // The outer wall runs half a line inside of the model, where the plate shows it.
+            for ((model, box) in plate.printing.zip(boxes(20))) with(model.bounds) {
+                for ((want, got) in listOf(l to box[0], b to box[1], r to box[2], t to box[3]))
+                    assertEquals("$this ${box.toList()}", want, got, .75f)
+            }
+            assertEquals("the thin block ends at 12 mm", 999f, boxes(75)[1][0])
+            assertTrue(boxes(75)[0][0] < 999f && boxes(75)[2][0] < 999f)
+            // The printer has to know every copy by its own name to be able to skip one.
+            val names = done.gcode.useLines { lines -> lines.filter { it.startsWith("EXCLUDE_OBJECT_DEFINE") }.map { Regex("NAME=([^ ]+)").find(it)!!.groupValues[1] }.toSet() }
+            assertEquals(names.toString(), 3, names.size)
+        }
+    }
+
     /** A shallow funnel needs supports. Orca makes them, and the brim, exactly when they are chosen. */
     fun testBrimAndSupportsReachOrca() {
         if (!SliceEngine.available(context)) return

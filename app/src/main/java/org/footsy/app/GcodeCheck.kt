@@ -279,7 +279,7 @@ internal class GcodeCheck private constructor(private val tools: Set<Int>, priva
             }
             "EXCLUDE_OBJECT_DEFINE" -> {
                 val id = rest.firstOrNull()?.takeIf { it.startsWith("NAME=") }?.drop(5)
-                if (rest.size != 3 || id == null || !NAME.matches(id) || !CENTER.matches(rest[1]) || !POLYGON.matches(rest[2])) return refuse()
+                if (rest.size != 3 || id == null || !NAME.matches(id) || !CENTER.matches(rest[1].replace(TINY, "")) || !POLYGON.matches(rest[2].replace(TINY, ""))) return refuse()
                 objects.add(id)
             }
             "EXCLUDE_OBJECT_START" -> {
@@ -365,6 +365,8 @@ internal class GcodeCheck private constructor(private val tools: Set<Int>, priva
         private val NUMBER = Regex("-?([0-9]{1,9}([.][0-9]{0,9})?|[.][0-9]{1,9})")
         private val WHOLE = Regex("[0-9]{1,6}")
         private val NAME = Regex("[A-Za-z0-9_.-]{1,120}")
+        /** Orca writes outlines with exponents when a corner is almost at zero, such as 4e-06. Only tiny numbers look like that. */
+        private val TINY = Regex("(?<=[0-9])e-[0-9]{2}(?=[,\\]]|$)")
         private val CENTER = Regex("CENTER=-?[0-9.]{1,12},-?[0-9.]{1,12}")
         private val POLYGON = Regex("POLYGON=\\[[0-9.,\\[\\]-]*\\]")
         private val NOZZLES = listOf("nozzle_temperature", "nozzle_temperature_initial_layer")

@@ -20,18 +20,20 @@ layout(location=1) in vec4 endpoint;
 uniform bool section;
 uniform vec2 pixelSize;
 uniform vec2 pan;
-uniform vec3 delta;
+uniform vec2 delta;
+uniform vec3 pose;
 uniform vec2 viewScale;
 uniform vec4 rotation;
 out vec3 world;
 flat out int slot;
 void main(){
-    world = vertex.xyz/64.0 + delta;
+    mat2 lie = mat2(pose.x,pose.y,-pose.y,pose.x);
+    world = vec3(lie*vertex.xy/64. + delta, vertex.z/64.*pose.z);
     slot = int(vertex.w);
     vec3 p = world-vec3(128.,128.,0.);
     p.xy += pan;
     if(section){
-        vec2 travel = (endpoint.xy - vertex.xy)/64.;
+        vec2 travel = lie*(endpoint.xy - vertex.xy)/64.;
         vec2 along = normalize(travel);
         vec2 across = vec2(-along.y,along.x);
         float side = (gl_VertexID % 2 == 0) ? -1. : 1.;
@@ -90,7 +92,7 @@ void main(){
 }
 """
 
-internal data class Piece(val mesh: Mesh?,val dx: Float,val dy: Float,val tower: Bounds?,
+internal data class Piece(val mesh: Mesh?,val pose: Pose = Pose(),val tower: Bounds? = null,
                           val off: Boolean = false,val marked: Bounds? = null)
 internal data class Frame(val parts: List<Piece>,val yaw: Float,val tilt: Float,val zoom: Float,val cut: Float,
                           val plane: Float? = null,val panX: Float = 0f,val panY: Float = 0f,
@@ -107,7 +109,10 @@ internal class BedRenderer(val project: Project, private val bare: Boolean = fal
     private var bufferedParts: List<Piece>? = null
     private val buffers = java.util.IdentityHashMap<Mesh,Int>()
     private data class Lines(val buffer: Int, val count: Int, val loops: Int)
-    private val sections = java.util.IdentityHashMap<Mesh,Lines>()
+    /** Copies of another size are cut at another height of the same mesh. */
+    private data class Cut(val mesh: Mesh, val size: Float)
+    private val sections = HashMap<Cut,Lines>()
+    private val Piece.cut get() = Cut(mesh!!,pose.size)
     private var lastPlane: Float? = null
     private var lastWalls = false
     private var lastPasses: Int? = null
@@ -178,8 +183,12 @@ internal class BedRenderer(val project: Project, private val bare: Boolean = fal
         w = width.coerceAtLeast(1); h = height.coerceAtLeast(1)
         glViewport(0,0,w,h)
     }
-    private fun draw(vertices: Int, x: Float = 0f, y: Float = 0f) {
-        glUniform3f(uniform("delta"),x,y,0f)
+    private fun place(pose: Pose) {
+        glUniform2f(uniform("delta"),pose.x,pose.y)
+        glUniform3f(uniform("pose"),pose.a,pose.b,pose.size)
+    }
+    private fun draw(vertices: Int, pose: Pose = Pose()) {
+        place(pose)
         glVertexAttribPointer(0,4,GL_SHORT,false,8,0)
         glDrawArrays(GL_TRIANGLES,0,vertices)
     }
@@ -211,20 +220,24 @@ internal class BedRenderer(val project: Project, private val bare: Boolean = fal
             Bounds(b.l-2.4f,b.b-.8f,b.l-.8f,b.t+.8f,z),Bounds(b.r+.8f,b.b-.8f,b.r+2.4f,b.t+.8f,z))) box(strip,-2)
     }
     private fun prepareSection(f: Frame, z: Float): Int {
-        val meshes = f.parts.mapNotNull { it.mesh }
-        if (lastPlane != z || lastWalls != f.walls || lastPasses != f.passes || meshes.size != sections.size || meshes.any { !sections.containsKey(it) }) {
+        val pieces = f.parts.filter { it.mesh != null }
+        val cuts = pieces.map { it.cut }.toSet()
+        if (lastPlane != z || lastWalls != f.walls || lastPasses != f.passes || cuts != sections.keys) {
             for (lines in sections.values) glDeleteBuffers(1,intArrayOf(lines.buffer),0)
             sections.clear()
             lastPlane = z
             lastWalls = f.walls
             lastPasses = f.passes
             var total = 0
-            for (mesh in meshes) {
+            for (cut in cuts) {
+                val (mesh, size) = cut
                 val stats = IntArray(1)
                 val count = if (f.walls) {
-                    val insets = project.layout.walls?.let { w -> f.passes?.let { w.copy(passes = it) } ?: w }?.insets(project.layout,z,mesh.bounds.height) ?: return -3
-                    mesh.topology?.walls(z,insets,lineStorage,stats) ?: -1
-                } else Geometry.section(mesh.data,z,lineStorage)
+                    val insets = project.layout.walls?.let { w -> f.passes?.let { w.copy(passes = it) } ?: w }?.insets(project.layout,z,mesh.bounds.height*size) ?: return -3
+                    // The mesh keeps the size of the file, so measure in its own millimeters.
+                    if (size != 1f) for (i in insets.indices) insets[i] /= size
+                    mesh.topology?.walls(z/size,insets,lineStorage,stats) ?: -1
+                } else Geometry.section(mesh.data,z/size,lineStorage)
                 if (count < 0 || total + count > 131072) {
                     lastPlane = null
                     return if (count < 0) count else -1
@@ -233,16 +246,16 @@ internal class BedRenderer(val project: Project, private val bare: Boolean = fal
                 val id = buffer()
                 glBindBuffer(GL_ARRAY_BUFFER,id)
                 if (count > 0) glBufferData(GL_ARRAY_BUFFER,count*32,lineStorage,GL_DYNAMIC_DRAW)
-                sections[mesh] = Lines(id,count,stats[0])
+                sections[cut] = Lines(id,count,stats[0])
             }
         }
-        return sections.values.sumOf { if (f.walls) it.loops else it.count }
+        return pieces.sumOf { sections.getValue(it.cut).let { lines -> if (f.walls) lines.loops else lines.count } }
     }
-    private fun drawSection(mesh: Mesh, piece: Piece) {
-        val lines = sections.getValue(mesh)
+    private fun drawSection(piece: Piece) {
+        val lines = sections.getValue(piece.cut)
         if (lines.count == 0) return
         glBindBuffer(GL_ARRAY_BUFFER,lines.buffer)
-        glUniform3f(uniform("delta"),piece.dx,piece.dy,0f)
+        place(piece.pose)
         glVertexAttribPointer(0,4,GL_FLOAT,false,32,0)
         glVertexAttribPointer(1,4,GL_FLOAT,false,32,16)
         glDrawArraysInstanced(GL_TRIANGLE_STRIP,0,4,lines.count)
@@ -286,15 +299,15 @@ internal class BedRenderer(val project: Project, private val bare: Boolean = fal
             glVertexAttribDivisor(1,1)
             glDisable(GL_DEPTH_TEST)
         }
-        val height = f.parts.maxOfOrNull { it.mesh?.bounds?.height ?: 0f } ?: 0f
+        val height = f.parts.maxOfOrNull { (it.mesh?.bounds?.height ?: 0f)*it.pose.size } ?: 0f
         glUniform1i(uniform("off"),0)
         if (f.plane == null) f.parts.mapNotNull { it.marked }.distinct().forEach(::outline)
         for (piece in f.parts) {
             val mesh = piece.mesh
             glUniform1i(uniform("off"),if (piece.off) 1 else 0)
             if (mesh != null) {
-                glUniform3f(uniform("heights"),mesh.floor,mesh.bounds.height,height)
-                if (f.plane != null) { drawSection(mesh,piece); continue }
+                glUniform3f(uniform("heights"),mesh.floor*piece.pose.size,mesh.bounds.height*piece.pose.size,height)
+                if (f.plane != null) { drawSection(piece); continue }
                 val id = buffers.getOrPut(mesh) {
                     val b = buffer()
                     glBindBuffer(GL_ARRAY_BUFFER,b)
@@ -302,7 +315,7 @@ internal class BedRenderer(val project: Project, private val bare: Boolean = fal
                     b
                 }
                 glBindBuffer(GL_ARRAY_BUFFER,id)
-                draw(mesh.data.capacity()/8,piece.dx,piece.dy)
+                draw(mesh.data.capacity()/8,piece.pose)
             } else if (f.plane == null) piece.tower?.let { box(it,0) }
         }
         if (f.plane != null) {
@@ -355,7 +368,7 @@ class PlateView(context: Context, project: Project, private val change: (String)
         passes = count
         if (plane == null) {
             moving = false
-            yaw = 0f; tilt = 0f; zoom = 1f; cut = 512f
+            yaw = 0f; tilt = 0f; zoom = 1f; cut = 512f; panX = 0f; panY = 0f
         }
         if (previewWalls && !walls && zoom == 1f && panX == 0f && panY == 0f) {
             val boxes = plate.objects.map { it.bounds }
@@ -475,11 +488,13 @@ class PlateView(context: Context, project: Project, private val change: (String)
         panY = 128f-(b+t)/2f - cos(yaw)*up
     }
     fun redraw() {
+        // Undo can take a selected copy away.
+        if (picked.any { it.gone }) picked = picked.filterTo(mutableSetOf()) { !it.gone }
         val pieces = plate.visible.flatMap { obj ->
             val mark = obj.bounds.takeIf { obj in picked }
-            if (obj.tower) listOf(Piece(null,0f,0f,obj.bounds,false,mark))
+            if (obj.tower) listOf(Piece(null,tower = obj.bounds,marked = mark))
             else if (plane != null && !obj.on) emptyList()
-            else obj.parts.map { Piece(it,obj.dx,obj.dy,null,!obj.on,mark) }
+            else obj.parts.map { Piece(it,obj.pose,null,!obj.on,mark) }
         }
         renderer.frame = Frame(pieces,yaw,tilt,zoom,cut,plane,panX,panY,walls,passes)
         requestRender()

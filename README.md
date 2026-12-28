@@ -20,7 +20,7 @@ FlashForge Footsy is an independent Android app that aims to give Flashforge Cre
 
 **Opening a model.** Use **Open a model**, or tap a downloaded 3MF and choose Footsy. Files can be up to 128 MiB. Footsy keeps a private copy, so recent models open again after the download is gone.
 
-**The model screen** starts simple: the model, your spools, layer quality, infill, walls, supports, brim and one main button. **More options** adds colors, exact layer height, the infill pattern, spool sets, the prime tower, a copy for desktop Orca and details about the file. The buttons on the model arrange the plate (select, drag, undo, leave models out) and look inside it.
+**The model screen** starts simple: the model, your spools, layer quality, infill, walls, supports, brim and one main button. **More options** adds colors, exact layer height, the infill pattern, spool sets, the prime tower, a copy for desktop Orca and details about the file. The buttons on the model arrange the plate (select, drag, turn, resize, copy, undo, leave models out) and look inside it. A part that is too large gets one button that turns or shrinks it to fit.
 
 **Plates for larger printers** are moved onto your bed when you open them. If the parts don’t fit on one plate, Footsy spreads them over more plates. A part that is too large is named with its size.
 
@@ -36,7 +36,7 @@ A build without the local profiles only opens and previews files. The app has on
 
 ## Roadmap
 
-Next: turning, scaling and copying models, MakerWorld inside the app, then skipping a failed part. See [how Footsy compares](docs/PROJECT.md#compared-with-flash-studio-and-bambu-handy).
+Next: MakerWorld inside the app, then skipping a failed part. See [how Footsy compares](docs/PROJECT.md#compared-with-flash-studio-and-bambu-handy).
 
 Footsy is moving to [OrcaStudio Android](https://github.com/BaIanced/OrcaStudio-Android) and its upstream OrcaSlicer engine. The [developer-only engine test](engine/README.md) sliced nine reviewed converted plates on Android, including painted models with mixed filaments and gradients. See [comparison results and limitations](docs/ENGINE.md#converted-3mf-experiments). The existing section and wall views are frozen experiments. The layer preview uses Orca's generated toolpaths.
 
@@ -55,7 +55,7 @@ These features are planned. The Creator 5 Pro has not been tested.
 1. Download an editable print profile (3MF) from MakerWorld in your browser, or use any Bambu Studio or OrcaSlicer 3MF.
 2. Tap the finished download and choose Footsy, or launch Footsy and tap **Open a model**. The picker allows all files because apps vary in how they identify 3MFs.
 3. Drag to turn the model and pinch to zoom. Gradient colors approximate the source curve.
-4. Tap the arrows button to arrange the plate from above. Tap models to select several, then drag one to move them together. You can leave models out, and undo or redo every edit. The warnings use rectangles, so they can appear for models that only nest.
+4. Tap the arrows button to arrange the plate from above. Tap models to select several, then drag one to move them together. Turn, resize or copy what you selected, or tap the angle or the percentage to enter an exact number. You can leave models out, and undo or redo every edit. Footsy warns when a model that you changed comes closer than about 1 mm to another one.
 5. Tap the cut button to look inside. The outlines show where the painted surface meets the chosen height. **Walls** estimates wall centers with fixed widths. These are previews and do not show toolpaths or supports.
 6. Tap **More options** for the details of the file.
 

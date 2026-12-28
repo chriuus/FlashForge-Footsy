@@ -29,6 +29,9 @@ internal class ModelScreen(private val host: MainActivity, session: MainActivity
     private var original = false
     private var locked = false
     private var matching = false
+    /** The last layout that was tried for every plate, and the plates that wait for another try. */
+    private val tried = mutableMapOf<Int, Arrangement>()
+    private val retried = mutableSetOf<Int>()
     private var detail: TextView? = null
 
     val view = PlateView(host, project) { text -> detail?.let { it.setTextColor(look.soft); it.text = text } }
@@ -85,7 +88,9 @@ internal class ModelScreen(private val host: MainActivity, session: MainActivity
             panel.setPadding(ui.dp(20), ui.dp(20) + if (wide) top0 else 0, ui.dp(20), ui.dp(12))
             i
         }
-        view.onEdit = { refresh() }
+        // A plate that could not be prepared before may be fine now.
+        for (plate in project.plates) tried[plate.number] = plate.arrangement()
+        view.onEdit = { retry(view.plate); refresh() }
         select(project.plates.getOrElse(start) { project.plates.first() })
         rematch()
     }
@@ -140,7 +145,8 @@ internal class ModelScreen(private val host: MainActivity, session: MainActivity
             host.runOnUiThread {
                 matching = false
                 if (host.isDestroyed || host.isFinishing) return@runOnUiThread
-                val same = copy.plates.zip(project.plates).all { (a, b) -> a.objects.map { it.on } == b.objects.map { it.on } }
+                val same = copy.plates.zip(project.plates).all { (a, b) -> a.content == b.content && a.number !in retried || a.arrangement() == b.arrangement() }
+                retried.clear()
                 if (next != null && same) {
                     export.stale.clear()
                     export.apply(next, project, mine::usable)
@@ -213,7 +219,11 @@ internal class ModelScreen(private val host: MainActivity, session: MainActivity
             return
         }
         if (export.stale.isNotEmpty()) return panel.add(ui.busy(context.getString(R.string.matching_colors)), 8)
-        val choice = option.choice ?: return panel.add(ui.note(option.message, false), 12)
+        val choice = option.choice ?: run {
+            panel.add(ui.note(option.message, false), 12)
+            view.plate.printing.firstOrNull(BedFit::tooLarge)?.let { panel.add(fitting(it), 12) }
+            return
+        }
         if (option.slots.size > 4) panel.add(ui.text("${option.slots.size} colors, printed with four spools. Footsy mixes or combines the rest.", 15, look.soft), 4)
         panel.add(spools(option, choice), 16)
         panel.add(ready(option, choice), 14)
@@ -529,12 +539,25 @@ internal class ModelScreen(private val host: MainActivity, session: MainActivity
 
     // ---- Arrange ----
 
+    /** Moving, turning or shrinking can bring a refused plate onto the bed. Then its colors can be matched. */
+    private fun retry(plate: Plate) {
+        val export = export ?: return
+        val now = plate.arrangement()
+        if (tried[plate.number] == now || export.options.none { (it.plate == null || it.plate == plate.number) && it.choice == null }) return
+        if (plate.printing.any { !it.bounds.onBed() }) return
+        tried[plate.number] = now
+        retried.add(plate.number)
+        export.stale.add(plate.number)
+        rematch()
+    }
+
     /** Only a model that starts or stops printing can change the colors that are needed. */
     private fun edit(run: (Plate) -> Unit) {
         val plate = view.plate
-        val before = plate.objects.map { it.on }
+        val before = plate.content
         run(plate)
-        if (plate.objects.map { it.on } != before) {
+        retry(plate)
+        if (plate.content != before) {
             export?.stale?.add(plate.number)
             rematch()
         }
@@ -552,15 +575,82 @@ internal class ModelScreen(private val host: MainActivity, session: MainActivity
                 LayoutParams(ui.dp(48), ui.dp(48)).apply { marginStart = ui.dp(8) })
         })
         val warn = plate.warning()
-        panel.add(ui.text(warn ?: when {
+        fun mm(x: Float) = if (x < 10) "%.1f".format(x) else "%.0f".format(x)
+        val size = if (chosen.isEmpty()) "" else chosen.map { it.bounds }.let { b ->
+            "\n${mm(b.maxOf { it.r } - b.minOf { it.l })} × ${mm(b.maxOf { it.t } - b.minOf { it.b })} × ${mm(b.maxOf { it.height })} mm" }
+        panel.add(ui.text((warn ?: when {
             view.picked.isEmpty() -> "Tap models to select them, then drag." + if (off > 0) " $off won’t print." else ""
             view.picked.size == 1 -> "1 selected. Drag it to move it."
             else -> "${view.picked.size} selected. Drag one to move them together."
-        }, 15, if (warn == null) look.soft else look.warn).apply { minLines = 2 }.also { detail = it }, 6)
-        val on = chosen.isNotEmpty() && chosen.none { it.on }
-        panel.add(pair(ui.button(if (view.picked.isEmpty()) "Select all" else "Clear selection") { view.pick(if (view.picked.isEmpty()) view.plate.objects.toSet() else emptySet()) },
-            ui.button(if (on) "Print" else "Don’t print") { edit { p -> p.edit { chosen.forEach { it.on = on } } } }.also { ui.enable(it, chosen.isNotEmpty()) }), 10)
-        panel.add(pair(ui.button("Reset plate") { edit { it.reset() } }, ui.button("Done", Ui.Kind.MAIN) { enter(Mode.VIEW) }), 10)
+        }) + size, 15, if (warn == null) look.soft else look.warn).apply { minLines = 2 }.also { detail = it }, 6)
+        if (chosen.isEmpty()) {
+            panel.add(pair(if (view.picked.isEmpty()) ui.button("Select all") { view.pick(view.plate.objects.toSet()) } else ui.button("Clear selection") { view.pick(emptySet()) },
+                ui.button("Reset plate") { edit { it.reset() } }), 10)
+            return panel.add(ui.button("Done", Ui.Kind.MAIN) { enter(Mode.VIEW) }, 10)
+        }
+        val items = chosen.toSet()
+        chosen.firstOrNull(BedFit::tooLarge)?.let { panel.add(fitting(it), 10) }
+        val angle = chosen.first().turn.takeIf { a -> chosen.all { it.turn == a } }
+        fun plain(x: Float) = java.math.BigDecimal(x.toDouble()).setScale(1, java.math.RoundingMode.HALF_UP).stripTrailingZeros().toPlainString()
+        panel.add(stepper("Turn", angle?.let { "${plain(it)}°" } ?: "Mixed", "Turn right", "Turn left", R.drawable.ic_turn, { turn(items, -45f) }, { turn(items, 45f) }) {
+            number(if (angle == null) "Turn by how many degrees?" else "Which angle?", "Seen from above. More degrees turn it to the left.", angle?.let(::plain) ?: "", "45", -360f..360f, "Turn") { turn(items, it - (angle ?: 0f)) } }, 10)
+        val percent = chosen.first().size.takeIf { s -> chosen.all { it.size == s } }?.times(100)
+        val base = percent ?: 100f
+        fun to(next: Float) {
+            var full = false
+            edit { p -> p.edit { full = p.resize(items, next / base) } }
+            if (full) detail?.append(" That’s the largest that fits your bed.")
+        }
+        panel.add(stepper("Size", percent?.let { "${plain(it)}%" } ?: "Mixed", "Smaller", "Larger", 0,
+            { to(maxOf(10f, kotlin.math.ceil(base / 10 - .01f) * 10 - 10)) }, { to(kotlin.math.floor(base / 10 + .01f) * 10 + 10) }) {
+            number("Which size?", "In percent of ${if (percent == null) "the size now" else "the size in the file"}.", plain(base), "100", 5f..2000f, "Resize", ::to) }, 6)
+        val copies = chosen.all { it.original != null }
+        val on = chosen.none { it.on }
+        panel.add(pair(ui.button("Copy", icon = R.drawable.ic_copy) { copy(items) },
+            ui.button(if (copies) "Remove" else if (on) "Print" else "Don’t print") { edit { p -> p.edit { chosen.forEach { if (copies) it.gone = true else it.on = on } } } }), 10)
+        panel.add(pair(ui.button("Clear selection") { view.pick(emptySet()) }, ui.button("Done", Ui.Kind.MAIN) { enter(Mode.VIEW) }), 10)
+    }
+
+    /** One tap for a part that is larger than the bed: turned when that is enough, otherwise smaller. */
+    private fun fitting(large: Placement): View {
+        val turn = BedFit.turnToFit(large)
+        if (turn != null) return ui.button("Turn it to fit the bed", icon = R.drawable.ic_turn) { edit { p -> p.edit { p.turn(setOf(large), turn); p.center(large) } } }
+        val factor = 255 / large.bounds.run { maxOf(r - l, t - b, height) }
+        return ui.button("Shrink it to ${(large.size * factor * 100).toInt()}% to fit", icon = R.drawable.ic_minus) { edit { p -> p.edit { p.resize(setOf(large), factor); p.center(large) } } }
+    }
+
+    private fun turn(items: Set<Placement>, degrees: Float) = edit { p -> p.edit { p.turn(items, degrees) } }
+
+    private fun copy(items: Set<Placement>) {
+        var made: Set<Placement>? = null
+        edit { p -> p.edit { made = p.duplicate(items) } }
+        made?.let(view::pick) ?: ui.tell("No room for another copy", "Move the models closer together or make them smaller. Then try again.")
+    }
+
+    private fun number(title: String, message: String, now: String, hint: String, range: ClosedFloatingPointRange<Float>, action: String, done: (Float) -> Unit) {
+        ui.ask(title, message, now, hint, android.text.InputType.TYPE_CLASS_NUMBER or android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL or
+            (if (range.start < 0) android.text.InputType.TYPE_NUMBER_FLAG_SIGNED else 0), 7, action) {
+            val value = it.trim().replace(',', '.').toFloatOrNull()
+            if (value != null && value in range) done(value)
+            else ui.tell("That doesn’t work", "Use a number from ${range.start.toInt()} to ${range.endInclusive.toInt()}.", "Try again") { number(title, message, now, hint, range, action, done) }
+        }
+    }
+
+    /** A value with a button on each side. Tapping the value itself asks for an exact number. */
+    private fun stepper(name: String, value: String, less: String, more: String, icon: Int, down: () -> Unit, up: () -> Unit, exact: () -> Unit) = ui.row().apply {
+        background = ui.shape(look.well, 16)
+        minimumHeight = ui.dp(56)
+        setPadding(ui.dp(16), ui.dp(4), ui.dp(4), ui.dp(4))
+        fill(ui.text(name, 16, look.ink, 500))
+        addView(ui.round(if (icon == 0) R.drawable.ic_minus else icon, less, run = down), ui.dp(48), ui.dp(48))
+        addView(ui.text(value, 16, look.accent, 700).apply {
+            gravity = Gravity.CENTER
+            background = ui.touch(ui.shape(look.well, 24), 24)
+            contentDescription = "$name $value. Enter a number"
+            setOnClickListener { exact() }
+        }, ui.dp(84), ui.dp(48))
+        // Turning left is the same picture in the mirror.
+        addView(ui.round(if (icon == 0) R.drawable.ic_plus else icon, more, run = up).apply { if (icon != 0) scaleX = -1f }, ui.dp(48), ui.dp(48))
     }
 
     private fun head(title: String, end: LinearLayout.() -> Unit) = ui.row().apply {
@@ -573,7 +663,7 @@ internal class ModelScreen(private val host: MainActivity, session: MainActivity
     // ---- Look inside ----
 
     private fun section() {
-        val grid = SectionPlanes(project.layout, view.plate.objects.maxOf { it.initial.height })
+        val grid = SectionPlanes(project.layout, view.plate.objects.maxOf { it.bounds.height })
         val slider = SeekBar(host).apply {
             max = grid.count - 1
             progress = max / 2

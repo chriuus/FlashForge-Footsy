@@ -15,18 +15,22 @@ internal class Footprint(objects: List<Placement>) {
                 used.fill(true, y * SIZE + floor(l).toInt().coerceIn(0, SIZE - 1), y * SIZE + floor(r).toInt().coerceIn(0, SIZE - 1) + 1)
         }
         for (part in objects) {
-            val x = part.dx
-            val y = part.dy
+            val pose = part.pose
             if (part.parts.isEmpty()) with(part.bounds) { mark(l, b, r, t) }
             for (mesh in part.parts) {
-                if (mesh.data.capacity() < 24) { with(mesh.bounds.offset(x, y)) { mark(l, b, r, t) }; continue }
+                if (mesh.data.capacity() < 24) { with(part.bounds) { mark(l, b, r, t) }; continue }
                 val data = mesh.data.duplicate().order(java.nio.ByteOrder.nativeOrder()).asShortBuffer()
                 val v = ShortArray(12)
+                val x = FloatArray(3)
+                val y = FloatArray(3)
                 for (i in 0 until data.limit() / 12) {
                     data.position(i * 12)
                     data.get(v)
-                    mark(minOf(v[0], v[4], v[8]) / 64f + x, minOf(v[1], v[5], v[9]) / 64f + y,
-                        maxOf(v[0], v[4], v[8]) / 64f + x, maxOf(v[1], v[5], v[9]) / 64f + y)
+                    for (k in 0..2) {
+                        val px = v[k * 4] / 64f; val py = v[k * 4 + 1] / 64f
+                        x[k] = pose.x(px, py); y[k] = pose.y(px, py)
+                    }
+                    mark(minOf(x[0], x[1], x[2]), minOf(y[0], y[1], y[2]), maxOf(x[0], x[1], x[2]), maxOf(y[0], y[1], y[2]))
                 }
             }
         }

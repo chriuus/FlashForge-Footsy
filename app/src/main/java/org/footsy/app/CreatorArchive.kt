@@ -19,6 +19,7 @@ internal object CreatorArchive {
     /** Orca names these files after the model, so any name can be read. The copy gets names of its own. */
     private val objectPath = Regex("3D/Objects/[^/\\\\\\p{Cntrl}]{1,240}[.]model")
     private fun MutableSet<String>.renamed(path: String): String { add(path); return "3D/Objects/object_${indexOf(path) + 1}.model" }
+    private const val PLAIN = "1 0 0 0 1 0 0 0 1 0 0 0"
     private val decimal = Regex("-?([0-9]+([.][0-9]*)?|[.][0-9]+)([Ee][+-]?[0-9]+)?")
     private val spaces = Regex("\\s+")
     private val modelTags = setOf("resources","components","build","mesh","vertices","triangles")
@@ -43,9 +44,11 @@ internal object CreatorArchive {
                          val byObject: MutableMap<Int,MutableSet<Int>> = mutableMapOf(),
                          val byPlate: MutableMap<Int,MutableSet<Int>> = mutableMapOf(), var plateCount: Int = 0,
                          /** Strength settings that some models have for themselves. */
-                         val own: MutableSet<String> = mutableSetOf()) {
+                         val own: MutableSet<String> = mutableSetOf(),
+                         /** The highest number that the file gives to a model on a plate. */
+                         var numbers: Int = 0) {
         /** The same file with an edited layout. */
-        fun on(edited: Project) = Index(edited,source,global,byObject,byPlate,plateCount,own)
+        fun on(edited: Project) = Index(edited,source,global,byObject,byPlate,plateCount,own,numbers)
 
         fun plan(number: Int?, choice: ToolChoice? = null, filaments: Map<Int, Filaments.Profile> = emptyMap(),
                  extras: Extras = Extras()): CreatorPlan {
@@ -95,6 +98,7 @@ internal object CreatorArchive {
                 if (q == "object") refs = index.byObject.getOrPut(a.getValue("id").toInt()) { mutableSetOf() }
                 if (q == "part") modifier = a.getValue("subtype").let { it != null && it != "normal_part" }
                 if (q == "metadata" && !modifier && a.getValue("key") in setOf(Extras.WALL, Extras.INFILL)) index.own.add(a.getValue("key"))
+                if (q == "metadata" && a.getValue("key") == "identify_id") index.numbers = maxOf(index.numbers,a.getValue("value").toInt())
                 if (q == "metadata" && (a.getValue("key") == "extruder" ||
                         a.getValue("key") in ProcessRules.references)) use(a.getValue("value"), refs)
             }
@@ -123,7 +127,11 @@ internal object CreatorArchive {
             notes.add("Tower rotation reset. Check clearance in Orca.")
         val models = plan.project.plates.flatMap { it.objects }
         models.count { !it.on }.let { if (it > 0) notes.add("Left out $it ${if (it == 1) "model" else "models"} turned off on the plate.") }
-        models.count { it.on && (it.dx != 0f || it.dy != 0f) }.let { if (it > 0) notes.add("Moved $it ${if (it == 1) "model" else "models"} as arranged.") }
+        models.count { it.on && it.original == null && (it.dx != 0f || it.dy != 0f) }.let { if (it > 0) notes.add("Moved $it ${if (it == 1) "model" else "models"} as arranged.") }
+        fun note(what: String, test: (Placement) -> Boolean) = models.count { it.on && test(it) }.let { if (it > 0) notes.add("$what $it ${if (it == 1) "model" else "models"}.") }
+        note("Turned") { it.turn != 0f }
+        note("Resized") { it.size != 1f }
+        note("Copied") { it.original != null }
         val config = plan.configure(target, source, notes)
         val output = File.createTempFile("converted-", ".3mf", job)
         try {
@@ -143,7 +151,7 @@ internal object CreatorArchive {
                     budget -= part.size
                     writer.write(HEADER)
                     ModelArchive.parseCheckedXml(zip, part, CleanXml(writer, name == META, name == ROOT,
-                        plan, paths, notes, name))
+                        plan, paths, notes, name, index.numbers))
                 }
                 xml(ROOT)
                 val done = mutableSetOf<String>()
@@ -186,7 +194,7 @@ internal object CreatorArchive {
 
     private class CleanXml(private val sink: Writer, val meta: Boolean, val root: Boolean,
                            val plan: CreatorPlan, val paths: MutableSet<String>,
-                           val notes: MutableSet<String>, val file: String) : DefaultHandler() {
+                           val notes: MutableSet<String>, val file: String, private var numbers: Int) : DefaultHandler() {
         private val selection = requireNotNull(plan.selection)
         /** A plate member is held back until its object is known, because models that are off are left out. */
         private var held: java.io.StringWriter? = null
@@ -195,6 +203,8 @@ internal object CreatorArchive {
         private val occurrences = mutableMapOf<Int,Int>()
         private var objectId: Int? = null
         private var instanceId: Int? = null
+        private var identifyId: Int? = null
+        private var placing: String? = null
 
         private fun selected(s: PlateSelection, q: String, a: Attributes): Boolean = when {
             meta && q == "plate" -> s.from == null || plate == s.from
@@ -219,7 +229,7 @@ internal object CreatorArchive {
         private var item = 0
         private fun transform(a: Attributes, obj: Int?, instance: Int = 0) {
             val raw = a.getValue("transform")
-            if (obj != null) attr("transform",vector(selection.local(vector(raw ?: "1 0 0 0 1 0 0 0 1 0 0 0",12),obj,instance),12))
+            if (obj != null) attr("transform",vector(selection.local(vector(raw ?: PLAIN,12),obj,instance),12))
             else if (raw != null) attr("transform",vector(raw,12))
         }
         private var depth = 0
@@ -288,7 +298,11 @@ internal object CreatorArchive {
                         attr("p:path","/" + paths.renamed(path))
                     }
                     transform(a,if (q == "item") a.getValue("objectid").toInt() else null,item)
-                    if (q == "item") attr("printable","1")
+                    if (q == "item") {
+                        attr("printable","1")
+                        objectId = a.getValue("objectid").toInt()
+                        placing = vector(a.getValue("transform") ?: PLAIN,12)
+                    }
                 }
                 "vertex" -> {
                     attr("x",number(a.getValue("x")))
@@ -336,6 +350,7 @@ internal object CreatorArchive {
                 "plater_id" -> if (selection.number != null) return field(key,"1")
                 "object_id" -> objectId = value.toInt()
                 "instance_id" -> { instanceId = value.toInt(); return }
+                "identify_id" -> { identifyId = value.toInt().also { require(it >= 0) }; return }
             }
             when (key) {
                 "extruder" -> field(key,plan.id(value.toInt()).toString())
@@ -363,15 +378,35 @@ internal object CreatorArchive {
                 val instance = instanceId ?: 0
                 objectId = null
                 instanceId = null
-                val text = requireNotNull(held)
-                val keep = instance in selection.instances[obj].orEmpty()
-                if (keep) field("instance_id",selection.index(obj,instance).toString())
+                val number = identifyId
+                identifyId = null
+                val text = requireNotNull(held).toString()
                 held = null
-                if (!keep) return
-                sink.write(text.toString())
+                val count = selection.count(obj,instance)
+                if (count == 0) return
+                repeat(count) { nth ->
+                    if (nth > 0) sink.write("</$q>")
+                    sink.write(text)
+                    field("instance_id",selection.index(obj,instance,nth).toString())
+                    // Orca tells the models on a plate apart by this number.
+                    if (number != null) field("identify_id",(if (nth == 0 || number == 0) number else ++numbers).toString())
+                }
             }
             if (meta && q == "part") modifier = false
             if (q != "metadata") w.write("</$q>")
+            placing?.let { from ->
+                // Copies are more build items of the same object, right after the first one.
+                val obj = requireNotNull(objectId)
+                placing = null
+                objectId = null
+                for (nth in 1 until selection.count(obj,item)) {
+                    w.write("<item")
+                    attr("objectid",obj.toString())
+                    attr("transform",vector(selection.local(from,obj,item,nth),12))
+                    attr("printable","1")
+                    w.write("></item>")
+                }
+            }
         }
     }
 }

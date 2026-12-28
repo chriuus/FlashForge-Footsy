@@ -19,9 +19,9 @@ internal class TowerSpace(plate: Int) : IllegalArgumentException("No free space 
 /** [large] is a model that has no place on the bed the way it lies. */
 internal class OffBed(large: Placement?) : IllegalArgumentException(if (large == null)
     "Something on this plate is outside your printer’s 256 mm bed. Move it in the plate view." else {
-    val size = large.initial.run { "%.0f × %.0f mm and %.0f mm tall".format(r-l, t-b, height) }
-    if (BedFit.fitsTurned(large)) "A part here is $size. It only fits your 256 mm bed when it is turned, and Footsy can’t turn parts yet. Turn it in Orca first."
-    else "Too large for your printer. A part here is $size. Your printer has room for 256 × 256 × 256 mm."
+    val size = large.bounds.run { "%.0f × %.0f mm and %.0f mm tall".format(r-l, t-b, height) }
+    if (BedFit.turnToFit(large) != null) "A part here is $size. It only fits your 256 mm bed when it is turned. You can turn it in Arrange models."
+    else "Too large for your printer. A part here is $size. Your printer has room for 256 × 256 × 256 mm. You can make it smaller in Arrange models."
 })
 
 /** The user turned off every model that this copy would contain. */
@@ -253,7 +253,7 @@ internal class CreatorPlan(val project: Project, used: Set<Int>, choice: ToolCho
         val y = placed?.b?.toDouble() ?: project.layout.towerY.getOrNull(index)?.toDouble() ?: plate.tower?.initial?.b?.toDouble() ?: 148.0
         if (physical.size == 1) return 148.0 to 148.0
         val width = num("prime_tower_width")
-        val height = plate.printing.maxOf { it.initial.height } - plate.printing.flatMap { it.parts }.minOf { it.floor }.toDouble()
+        val height = plate.printing.maxOf { it.bounds.height } - plate.printing.minOf { p -> p.parts.minOf { it.floor }*p.size }.toDouble()
         val layer = minOf(num("layer_height"), c["initial_layer_print_height"]?.asDouble ?: 1.0).coerceAtLeast(.05)
         // Same size rule as Orca's estimate_wipe_tower_footprint() for this profile. Its mixed
         // sublayers are not modelled there, so those projects keep a deeper reserve. Mixes of
