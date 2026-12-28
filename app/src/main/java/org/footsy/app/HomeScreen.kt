@@ -22,16 +22,14 @@ internal class HomeScreen(private val host: MainActivity) : ScrollView(host) {
     private val printer = ui.card()
     private val recent = ui.column()
     private var shown: Any? = null
-    private val camera = CameraView(host, false)
+    private val player = CameraPlayer(host, false)
     private val live = FrameLayout(host).apply {
         background = ui.shape(look.surface, 24)
         clipToOutline = true
         visibility = View.GONE // Until there is a picture.
         contentDescription = "Camera. Open it full screen"
-        addView(camera, FrameLayout.LayoutParams(-1, -2))
-        at(ui.round(R.drawable.ic_expand, "Full screen") { host.showCamera() }.apply { importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO },
-            Gravity.BOTTOM or Gravity.END, ui.dp(44))
-        (getChildAt(1).layoutParams as FrameLayout.LayoutParams).setMargins(0, 0, ui.dp(10), ui.dp(10))
+        addView(player, FrameLayout.LayoutParams(-1, -2))
+        player.controls.at(ui.round(R.drawable.ic_expand, "Full screen") { host.showCamera() }, Gravity.BOTTOM or Gravity.END, ui.dp(44))
         setOnClickListener { host.showCamera() }
     }
 
@@ -55,7 +53,9 @@ internal class HomeScreen(private val host: MainActivity) : ScrollView(host) {
         })
         page.add(printer, 18)
         page.add(live, 12)
-        camera.changed = { live.visibility = if (camera.fresh) View.VISIBLE else View.GONE }
+        fun show() { live.visibility = if (player.camera.fresh || player.camera.paused && player.camera.drawable != null && host.mine.address != null) View.VISIBLE else View.GONE }
+        player.changed = ::show
+        show()
         page.add(ui.button(context.getString(R.string.open_file), Ui.Kind.MAIN, R.drawable.ic_open) { host.pick() }, 16)
         page.add(ui.button("Find models on MakerWorld", Ui.Kind.QUIET, R.drawable.ic_web) {
             runCatching { host.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://makerworld.com/"))) }

@@ -56,7 +56,7 @@ internal data class Camera(val streams: List<String>, val stills: List<String>, 
                            val flipY: Boolean = false, val turn: Int = 0) {
     /** The address that worked last, so the others don’t cost time again. */
     @Volatile var good: String? = null
-    val nextStills get() = stills.sortedByDescending { it == good }
+    fun next(all: List<String>) = all.sortedByDescending { it == good }
 }
 
 /** What the Creator 5 AI plugin says about the running print. [score] is its strongest suspicion, from 0 to 1. */
@@ -222,7 +222,7 @@ internal class PrinterLink(address: String) {
 
     /** One picture from the camera. */
     fun still(camera: Camera): ByteArray {
-        for (address in camera.nextStills) media(address) { link ->
+        for (address in camera.next(camera.stills)) media(address) { link ->
             if (link.contentType.orEmpty().startsWith("image/")) return link.inputStream.use { it.limited(PICTURE) }.also { camera.good = address }
         }
         throw PrinterProblem("The camera did not answer.")
@@ -230,7 +230,7 @@ internal class PrinterLink(address: String) {
 
     /** Pictures as they come, until [frame] returns false. False when the camera has no stream that Footsy can read. */
     fun stream(camera: Camera, frame: (ByteArray) -> Boolean): Boolean {
-        for (address in camera.streams) media(address) { link ->
+        for (address in camera.next(camera.streams)) media(address) { link ->
             if (!link.contentType.orEmpty().startsWith("multipart/")) return@media
             val input = link.inputStream.buffered(1 shl 16)
             while (true) {
@@ -239,6 +239,7 @@ internal class PrinterLink(address: String) {
                 val bytes = ByteArray(size)
                 var at = 0
                 while (at < size) { val n = input.read(bytes, at, size - at); if (n < 0) return true; at += n }
+                camera.good = address
                 if (!frame(bytes)) return true
             }
         }
@@ -250,6 +251,7 @@ internal class PrinterLink(address: String) {
         try {
             val url = URL(address)
             val link = open(locate(url.host), url.file, if (url.port < 0) 80 else url.port)
+            link.setRequestProperty("Accept-Encoding", "identity") // Compressed video would arrive in bursts.
             try { if (link.responseCode == 200) read(link) } finally { link.disconnect() }
         } catch (_: IOException) { }
     }
