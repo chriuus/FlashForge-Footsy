@@ -51,7 +51,7 @@ internal class PrinterWatch(private val mine: MyPrinter, private val changed: ()
         file?.takeIf { it.name == s.file }?.estimate?.let { (it * (1 - s.progress) * 100 / (s.speed ?: 100).coerceAtLeast(1)).coerceAtLeast(0.0) } }
     private var file: PrintFile? = null
     private var asked = ""
-    private var spoolsDone = false
+    private var spoolsAfter = 0L
     private var round = 0
     private var running = false
     private val main = Handler(Looper.getMainLooper())
@@ -59,7 +59,7 @@ internal class PrinterWatch(private val mine: MyPrinter, private val changed: ()
     fun start() {
         if (running) return
         running = true
-        spoolsDone = false
+        spoolsAfter = 0
         current = this
         trouble?.let { trouble = null; failed(it) }
         ask(++round)
@@ -111,7 +111,7 @@ internal class PrinterWatch(private val mine: MyPrinter, private val changed: ()
     private fun ask(turn: Int) {
         val address = mine.address ?: run { status = null; problem = null; return }
         val known = asked
-        val wantSpools = !spoolsDone
+        val wantSpools = android.os.SystemClock.elapsedRealtime() >= spoolsAfter
         val wantAi = android.os.SystemClock.elapsedRealtime() >= aiAfter
         thread(name = "printer-watch") {
             val result = runCatching {
@@ -139,7 +139,11 @@ internal class PrinterWatch(private val mine: MyPrinter, private val changed: ()
                     if (ai?.raised != true) { if (ai != null || !now.active) warned = null }
                     else if (warned != now.file) { warned = now.file; alarm() }
                     if (now.file != known) { asked = now.file; file = about; picture = image }
-                    if (spools != null) { mine.remember(spools); spoolsDone = true; spoolsRead() }
+                    // Spools change while the app is open, for example when a model needs another material.
+                    if (spools != null) {
+                        spoolsAfter = android.os.SystemClock.elapsedRealtime() + 9000
+                        if (mine.notice(spools)) spoolsRead()
+                    }
                 }.onFailure {
                     // One lost answer is normal on Wi-Fi. Keep what is known and ask again soon.
                     if (status != null && ++missed < 3) {

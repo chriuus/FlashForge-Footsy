@@ -118,12 +118,17 @@ internal class ModelScreen(private val host: MainActivity, session: MainActivity
     fun lock(on: Boolean) {
         if (locked == on) return
         locked = on
+        if (!on && late) spoolsRead()
         refresh()
     }
 
-    /** The printer reported its spools. Follow them, but leave a finished slice and choices made by hand alone. */
+    /** The spools changed during slicing. */
+    private var late = false
+
+    /** The printer reported other spools. Follow them, but leave a finished slice and choices made by hand alone. */
     fun spoolsRead() {
         val export = export ?: return
+        late = locked
         if (locked || export.stale.isNotEmpty()) return
         // The tools can have other numbers now, so show them again.
         if (SliceJobs.input?.export === export && SliceJobs.state is SliceJobs.Done) { if (mode == Mode.VIEW) refresh(); return }
@@ -306,15 +311,27 @@ internal class ModelScreen(private val host: MainActivity, session: MainActivity
         val load = known.filterValues { it == 2 }.keys
         val other = load.filter { tool -> mine.spools[tool]?.let { !it.suits(family) } == true }
         val near = known.filterValues { it == 1 }.keys
+        val here = mine.usable(option)
         val text = when {
-            other.isNotEmpty() -> "${tools(other)} ${if (other.size == 1) "holds" else "hold"} another material. This model needs $family."
-            load.isNotEmpty() -> "Load the color shown on ${tools(load)}, or tap a spool to print with what you have."
+            // The right material in another color prints fine, so that is up to the user.
+            load.isNotEmpty() && here.isNotEmpty() -> (if (option.slots.size == 1) "Your $family has another color than this model." else "Some colors of this model aren’t loaded.") +
+                " You can print with what you have, or load the color shown on ${tools(load)}."
+            other.size == 1 -> "This model needs $family. Your printer has ${mine.spools.getValue(other.single()).material} on ${tools(other)}."
+            other.isNotEmpty() -> "This model needs $family. ${tools(other)} hold another material."
+            load.isNotEmpty() -> "Load the color shown on ${tools(load)}, or tap a spool to choose another one."
             near.isNotEmpty() -> "Your spools are ready. ${tools(near)} ${if (near.size == 1) "is" else "are"} a slightly different shade."
             else -> "Your spools are ready."
         }
-        return ui.note(text, load.isEmpty()).apply {
+        val note = ui.note(text, load.isEmpty()).apply {
             isClickable = true
             setOnClickListener { if (load.isEmpty()) printerSpools() else chooseSet() }
+        }
+        val address = mine.address
+        if (load.isEmpty() || address == null) return note
+        return ui.column().apply {
+            add(note)
+            if (here.isNotEmpty()) add(ui.button("Print with what’s loaded", icon = R.drawable.ic_check) { match(option) { option.fit(here, choice.height).arrange(here) } }, 10)
+            add(ui.button("Check the printer again", icon = R.drawable.ic_refresh) { host.sheets.read(address, ::follow) }, 10)
         }
     }
 
@@ -461,6 +478,19 @@ internal class ModelScreen(private val host: MainActivity, session: MainActivity
         ui.list("Spool on ${mine.name(tool)}", "Footsy matches the model’s colors to the spools you pick.", items)
     }
 
+    /** Comparing every set of four can take a moment for a model with many colors. */
+    private fun match(option: CreatorExport.Option, make: () -> ToolChoice) {
+        val wait = ui.wait("Matching colors")
+        host.worker.execute {
+            val next = runCatching(make).getOrNull()
+            host.runOnUiThread {
+                if (host.isDestroyed || host.isFinishing) return@runOnUiThread
+                wait.dismiss()
+                if (next != null && export!!.selected === option) change(next)
+            }
+        }
+    }
+
     private fun chooseSet() {
         val option = export!!.selected
         val height = option.choice!!.height
@@ -470,18 +500,8 @@ internal class ModelScreen(private val host: MainActivity, session: MainActivity
         val own = option.ideal!!.spools
         fun hexes(spools: Map<Int, String>) = spools.toSortedMap().values.map { it.take(7) }
         val cmyk = set("Cyan", "Magenta", "Yellow", "Black"); val cmyw = set("Cyan", "Magenta", "Yellow", "White")
-        fun item(title: String, detail: String?, hexes: List<String>?, make: () -> ToolChoice) = Ui.Item(title, detail, hexes, if (hexes == null) R.drawable.ic_palette else 0) {
-            // Comparing every set of four can take a moment for a model with many colors.
-            val wait = ui.wait("Matching colors")
-            host.worker.execute {
-                val next = runCatching { make().arrange(here) }.getOrNull()
-                host.runOnUiThread {
-                    if (host.isDestroyed || host.isFinishing) return@runOnUiThread
-                    wait.dismiss()
-                    if (next != null && export.selected === option) change(next)
-                }
-            }
-        }
+        fun item(title: String, detail: String?, hexes: List<String>?, make: () -> ToolChoice) =
+            Ui.Item(title, detail, hexes, if (hexes == null) R.drawable.ic_palette else 0) { match(option) { make().arrange(here) } }
         ui.list("Which spools do you want to use?", null, listOfNotNull(
             here.takeIf { it.isNotEmpty() }?.let { item("What’s on my printer", "Nothing to load", hexes(it)) { option.fit(it, height) } },
             item("This model’s colors", if (option.slots.size > 4) "Mixes the colors that don’t fit" else null, hexes(own)) { option.fit(own, height) },

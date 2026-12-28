@@ -9,7 +9,7 @@ internal class MyPrinter(context: Context) {
 
     val address: String? get() = prefs.getString("printer", null)
     fun remember(address: String) = prefs.edit().putString("printer", address).apply()
-    fun forget() { prefs.edit().remove("printer").apply(); readAt = 0 }
+    fun forget() { prefs.edit().remove("printer").apply(); readAt = 0; seen = null }
 
     var advanced: Boolean
         get() = prefs.getBoolean("advanced", false)
@@ -49,7 +49,15 @@ internal class MyPrinter(context: Context) {
             .let { if (it.like(before[tool])) it.copy(profile = before[tool]!!.profile) else it } }.also {
             spools = it
             readAt = System.currentTimeMillis()
+            seen = read
         }
+    }
+
+    /** The same after a look in the background. True when the printer has news. Otherwise a correction by hand stays. */
+    fun notice(read: Map<Int, Spool>): Boolean {
+        if (read == seen) { if (readAt > 0) readAt = System.currentTimeMillis(); return false }
+        remember(read)
+        return true
     }
 
     /** Colors that this selection can really use. A spool of another material cannot stand in for it. */
@@ -77,5 +85,7 @@ internal class MyPrinter(context: Context) {
     companion object {
         /** When the spools were last read in this session. Zero when they are old or entered by hand. */
         var readAt = 0L
+        /** The last answer of the printer, without corrections. */
+        private var seen: Map<Int, Spool>? = null
     }
 }
