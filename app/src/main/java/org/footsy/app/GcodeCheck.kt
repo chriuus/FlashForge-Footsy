@@ -62,8 +62,8 @@ internal class GcodeCheck private constructor(private val tools: Set<Int>, priva
     private var part = Part.HEAD
     private val settings = mutableMapOf<String, String>()
 
-    private val nozzle = if (family == "PLA") 180..240 else 210..260
-    private val bed = if (family == "PLA") 70 else 90
+    private val nozzle = Limits.nozzle(family)
+    private val bed = Limits.bed(family)
 
     private fun problem(what: String) {
         if (problems.size < 8) problems.add("Line $line: $what")

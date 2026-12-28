@@ -64,8 +64,9 @@ class PrinterLinkTest {
 
     @Test fun followsAPrintWithStatusRequestsOnly() {
         val busy = """{"webhooks":{"state":"ready"},"print_stats":{"state":"printing","filename":"a b/frog.gcode","print_duration":60.5,"info":{"current_layer":3,"total_layer":90}},
-            "display_status":{"progress":0.25},"virtual_sdcard":{"progress":0.3},"heater_bed":{"temperature":59.7,"target":60},"extruder1":{"temperature":219.8,"target":220},
-            "gcode_move":{"speed_factor":1.1},"led chamber_led":{"color_data":[[0.0,0.0,0.0,0.4]]}}"""
+            "display_status":{"progress":0.25},"virtual_sdcard":{"progress":0.3},"heater_bed":{"temperature":59.7,"target":60},"extruder1":{"temperature":219.8,"target":220},"toolhead":{"extruder":"extruder1"},
+            "fan_generic fanM106":{"speed":0.298,"rpm":3670.4},"heater_fan heat_fan1":{"speed":1.0,"rpm":null},"fan_generic pcb_fan":{},
+            "gcode_move":{"speed_factor":1.1,"extrude_factor":0.95},"led chamber_led":{"color_data":[[0.0,0.0,0.0,0.4]]}}"""
         printer({ path -> 200 to when {
             path.startsWith("/printer/objects/query?webhooks&print_stats&") -> """{"result":{"status":$busy}}"""
             path == "/server/files/metadata?filename=a%20b%2Ffrog.gcode" -> """{"result":{"estimated_time":2000,"thumbnails":[
@@ -76,7 +77,9 @@ class PrinterLinkTest {
         } }) { link, seen ->
             val s = link.status()
             assertEquals(PrinterStatus(PrinterStatus.State.PRINTING, "a b/frog.gcode", .25, 60.5, 3, 90,
-                listOf(PrinterStatus.Heat(219.8, 220.0)), PrinterStatus.Heat(59.7, 60.0), speed = 110, light = true), s)
+                listOf(PrinterStatus.Heat(219.8, 220.0, 2)), PrinterStatus.Heat(59.7, 60.0), speed = 110, light = true, flow = 95, head = 2,
+                fans = listOf(PrinterStatus.Fan("Part cooling", 30, 3670, true), PrinterStatus.Fan("Heatbreak 2", 100, null))), s)
+            assertEquals(30, s.fan!!.percent)
             assertTrue(s.active)
             val file = link.about(s.file)
             assertEquals(2000.0, file.estimate!!, 0.0)

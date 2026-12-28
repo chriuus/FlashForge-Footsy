@@ -108,6 +108,7 @@ internal class HomeScreen(private val host: MainActivity) : ScrollView(host) {
             }
             line?.let { printer.add(ui.text(it, 15, look.soft), 4) }
         }
+        if (status != null && status.state != State.NOT_READY) readings(status)?.let { printer.add(it, 14) }
         printer.add(LinearLayout(host).apply {
             for (tool in mine.order) {
                 val spool = mine.spools[tool]
@@ -140,10 +141,7 @@ internal class HomeScreen(private val host: MainActivity) : ScrollView(host) {
             })
         })
         add(ui.bar().apply { progress = percent }, 10, ui.dp(10))
-        val heat = listOfNotNull(if (s.layer != null && s.layers != null) "Layer ${s.layer} of ${s.layers}" else null,
-            s.nozzles.filter { it.target > 0 }.maxByOrNull { it.now }?.let { "Nozzle ${it.now.roundToInt()}°" },
-            s.bed?.let { "Bed ${it.now.roundToInt()}°" })
-        if (heat.isNotEmpty()) add(ui.text(heat.joinToString("   ·   "), 14, look.soft), 8)
+        if (s.layer != null && s.layers != null) add(ui.text("Layer ${s.layer} of ${s.layers}", 14, look.soft), 8)
         host.watch.ai?.let { ai ->
             val (text, good) = when {
                 ai.raised -> "AI check: your print may have failed" to false
@@ -164,13 +162,38 @@ internal class HomeScreen(private val host: MainActivity) : ScrollView(host) {
                 LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = ui.dp(10) })
         }, 14)
         if (order == null) {
+            val printing = s.state == State.PRINTING
             val more = listOfNotNull(
-                s.speed?.takeIf { s.state == State.PRINTING }?.let { ui.button("Speed $it%", icon = R.drawable.ic_speed) { host.sheets.speed() }.apply { ui.enable(this, !host.watch.changing) } },
-                if (host.sheets.skippable) ui.button("Skip a part", icon = R.drawable.ic_skip) { host.sheets.parts() } else null)
+                s.speed?.takeIf { printing }?.let { ui.button("Speed $it%", icon = R.drawable.ic_speed) { host.sheets.speed() }.apply { ui.enable(this, !host.watch.changing) } },
+                s.flow?.takeIf { printing }?.let { ui.button("Flow $it%", icon = R.drawable.ic_flow) { host.sheets.flow() }.apply { ui.enable(this, !host.watch.changing) } })
             if (more.isNotEmpty()) add(LinearLayout(host).apply {
                 more.forEachIndexed { i, button -> addView(button, LinearLayout.LayoutParams(0, -2, 1f).apply { if (i > 0) marginStart = ui.dp(10) }) }
             }, 10)
+            if (host.sheets.skippable) add(ui.button("Skip a part", icon = R.drawable.ic_skip) { host.sheets.parts() }, 10)
         }
+    }
+
+    /** Nozzle, bed and fan, as on the printer's own screen. Amber means that it is being heated. */
+    private fun readings(s: PrinterStatus): View? {
+        fun one(name: String, value: String, detail: String, warm: Boolean, run: () -> Unit) = ui.column().apply {
+            background = ui.touch(ui.shape(if (warm) look.warnWell else look.well, 16), 16)
+            setPadding(ui.dp(12), ui.dp(10), ui.dp(8), ui.dp(10))
+            addView(ui.text(name, 13, look.soft, 500).apply { maxLines = 1 })
+            addView(ui.text(value, 22, if (warm) look.warn else look.ink, 700).apply { maxLines = 1; includeFontPadding = false })
+            addView(ui.text(detail, 13, look.soft).apply { maxLines = 1 })
+            contentDescription = "$name, $value, $detail. Change"
+            ui.enable(this, !host.watch.changing && host.watch.order == null)
+            setOnClickListener { run() }
+        }
+        fun heat(name: String, h: PrinterStatus.Heat, run: () -> Unit) =
+            one(name, "${h.now.roundToInt()}°", if (h.target > 0) "of ${h.target.roundToInt()}°" else "Off", h.target > 0, run)
+        val nozzle = (if (s.active) s.nozzles.firstOrNull { it.head == s.head } else null) ?: s.nozzles.maxWithOrNull(compareBy({ it.target }, { it.now }))
+        val all = listOfNotNull(
+            nozzle?.let { heat(if (s.active || it.target > 0) "Nozzle ${it.head}" else "Nozzles", it) { host.sheets.nozzle() } },
+            s.bed?.let { heat("Bed", it) { host.sheets.bed() } },
+            s.fan?.let { one("Part fan", if (it.percent == 0) "Off" else "${it.percent}%", it.turns?.takeIf { n -> n > 0 }?.let { n -> "$n rpm" } ?: "Cooling", false) { host.sheets.fans() } })
+        return if (all.isEmpty()) null else LinearLayout(host).apply {
+            all.forEachIndexed { i, tile -> addView(tile, LinearLayout.LayoutParams(0, -1, 1f).apply { if (i > 0) marginStart = ui.dp(8) }) } }
     }
 
     /** Footsy's own files are named by time, which says nothing to a person. */

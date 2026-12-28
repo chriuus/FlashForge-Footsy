@@ -1,6 +1,11 @@
 package org.footsy.app
 
 import android.text.InputType
+import android.view.Gravity
+import android.view.View
+import android.widget.FrameLayout
+import android.widget.LinearLayout
+import kotlin.math.roundToInt
 
 /** Questions about the printer and its spools, for the home and the model screen. */
 internal class PrinterSheets(private val host: MainActivity) {
@@ -58,9 +63,127 @@ internal class PrinterSheets(private val host: MainActivity) {
                 75 -> "Slower and quieter"
                 100 -> "As sliced"
                 110 -> "A little faster"
-                else -> "Faster. Details and layer bonding can suffer"
+                125 -> "Faster. Details and layer bonding can suffer"
+                else -> "Often more than the nozzle can melt, so layers may bond worse. Wait for layer 2"
             }, chosen = percent == now) { if (percent != now) host.watch.speed(percent, status.file) } })
     }
+
+    /** The running print. Null when the printer is free. While it is paused nothing can be tuned, so [run] is not called. */
+    private fun tune(run: (PrinterStatus, String?) -> Unit) {
+        val status = host.watch.status ?: return
+        if (host.watch.changing || host.watch.order != null) return
+        when (status.state) {
+            PrinterStatus.State.NOT_READY -> return
+            PrinterStatus.State.PAUSED -> ui.tell("The print is paused", "Resume it first. Then you can change this.")
+            PrinterStatus.State.PRINTING -> run(status, status.file)
+            else -> run(status, null)
+        }
+    }
+
+    /** One number with minus and plus. Nothing is sent before the main button. */
+    private fun dial(title: String, message: String?, start: Int, range: IntRange, unit: String, step: Int, quick: List<Pair<String, Int>>,
+                     word: (Int) -> String, off: (() -> Unit)? = null, done: (Int) -> Unit) = ui.sheet(title, message) { close ->
+        var value = start.coerceIn(range)
+        var by = step
+        val number = ui.text("", 44, ui.look.ink, 800).apply { gravity = Gravity.CENTER; letterSpacing = -.03f; accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE }
+        val go = ui.button("", Ui.Kind.MAIN) { close(); done(value) }
+        lateinit var less: View
+        lateinit var more: View
+        fun show() {
+            number.text = "$value$unit"
+            go.text = word(value)
+            ui.enable(less, value > range.first)
+            ui.enable(more, value < range.last)
+        }
+        fun set(to: Int) { value = to.coerceIn(range); show() }
+        less = ui.round(R.drawable.ic_minus, "Less", under = ui.look.well) { set(value - by) }
+        more = ui.round(R.drawable.ic_plus, "More", under = ui.look.well) { set(value + by) }
+        add(ui.row().apply {
+            addView(less, ui.dp(60), ui.dp(60))
+            fill(number)
+            addView(more, ui.dp(60), ui.dp(60))
+        }, 6)
+        if (quick.isNotEmpty()) add(ui.row().apply {
+            quick.forEachIndexed { i, (name, to) -> addView(ui.button(name) { set(to) }.apply { setPadding(0, 0, 0, 0); textSize = 15f },
+                LinearLayout.LayoutParams(0, -2, 1f).apply { if (i > 0) marginStart = ui.dp(6) }) }
+        }, 14)
+        add(ui.text("Each tap changes it by", 13, ui.look.soft), 14)
+        val steps = FrameLayout(host)
+        fun choose() {
+            steps.removeAllViews()
+            steps.addView(ui.choices(listOf(1, 5, 10).map { n -> Triple("$n$unit", null) { by = n; choose() } }, listOf(1, 5, 10).indexOf(by)))
+        }
+        choose()
+        add(steps, 6)
+        add(go, 16)
+        off?.let { run -> add(ui.button("Turn off", Ui.Kind.PLAIN) { close(); run() }, 6) }
+        show()
+    }
+
+    /** How much filament this print gets. */
+    fun flow() = tune { status, file ->
+        val now = status.flow
+        if (file != null && now != null) dial("Flow", "How much filament comes out, compared with the sliced file. Go up a little for gaps between lines, down for blobs. " +
+            "It only counts for this print. In a print with several tools it goes back to 100% at every tool change.",
+            now, Limits.FLOW, "%", 5, if (now == 100) emptyList() else listOf("Back to 100%" to 100), { "Set flow to $it%" }) { if (it != now) host.watch.flow(it, file) }
+    }
+
+    /** While printing only the nozzle in use can change. The others wait for their turn at the heat that Orca planned. */
+    fun nozzle() = tune { status, file ->
+        if (file != null) status.nozzles.firstOrNull { it.head == status.head }?.let { nozzle(it, file) }
+        else ui.sheet("Nozzles") { close ->
+            status.nozzles.forEachIndexed { i, heat -> add(ui.setting("Tool ${heat.head}", degrees(heat)) { close(); nozzle(heat, null) }, if (i == 0) 0 else 8) }
+        }
+    }
+    private fun nozzle(heat: PrinterStatus.Heat, file: String?) {
+        val spool = Limits.on(heat.head, mine.spools)
+        val off = if (file == null && heat.target > 0) ({ host.watch.heat(heat.head, 0, null) }) else null
+        val family = Limits.family(spool)
+        if (family == null) {
+            val why = "Footsy knows safe temperatures for PLA and PETG. " + (if (spool == null) "This tool is empty." else if (spool.material.isBlank()) "The printer doesn’t say what is loaded here."
+                else "This tool has ${spool.title}.") + " Use the printer’s screen instead."
+            if (off != null) ui.tell("Tool ${heat.head} is at ${degrees(heat)}", why, "Turn off", off) else ui.tell("Can’t heat Tool ${heat.head} from here", why)
+            return
+        }
+        val range = Limits.nozzle(family)
+        dial("Nozzle, Tool ${heat.head}", "Now ${heat.now.roundToInt()}°. " + (if (file == null) "It has ${spool!!.title}. Hot filament can drip out. $IDLE" else
+            "Small steps are best. The file can set it again, for example at a tool change.") + " Footsy allows ${range.first} to ${range.last}° for $family.",
+            if (heat.target > 0) heat.target.roundToInt() else if (family == "PLA") 220 else 235, range, "°", 5, emptyList(), { "Set nozzle to $it°" }, off) {
+            if (it != heat.target.roundToInt()) host.watch.heat(heat.head, it, file) }
+    }
+
+    fun bed() = tune { status, file ->
+        val heat = status.bed ?: return@tune
+        val family = if (file == null) "PETG" else status.head?.let { Limits.family(Limits.on(it, mine.spools)) }
+        if (family == null) {
+            ui.tell("Can’t change the bed from here", "Footsy knows safe temperatures for PLA and PETG, and the printer doesn’t report one of them for this print. Use the printer’s screen instead.")
+            return@tune
+        }
+        dial("Bed", "Now ${heat.now.roundToInt()}°. " + if (file == null) IDLE else "If the bed gets much cooler, the print can come loose.",
+            if (heat.target > 0) heat.target.roundToInt() else 60, Limits.HOLD..Limits.bed(family), "°", 5, emptyList(), { "Set bed to $it°" },
+            if (file == null && heat.target > 0) ({ host.watch.heat(null, 0, null) }) else null) { if (it != heat.target.roundToInt()) host.watch.heat(null, it, file) }
+    }
+
+    /** All fans, but only part cooling can change. OpenCreator runs the others by temperature and would set them back. */
+    fun fans() = tune { status, file ->
+        fun say(fan: PrinterStatus.Fan) = (if (fan.percent == 0) "Off" else "${fan.percent}%") + fan.turns?.takeIf { it > 0 }?.let { "  ·  $it rpm" }.orEmpty()
+        ui.sheet("Fans") { close ->
+            status.fan?.let { fan -> add(ui.setting(fan.name, say(fan)) {
+                close()
+                dial("Part cooling", if (file == null) null else "The file sets this fan again and again, often every layer. Your change lasts until the next time.",
+                    fan.percent, 0..100, "%", 5, listOf("Off" to 0, "25%" to 25, "50%" to 50, "75%" to 75, "Max" to 100), { if (it == 0) "Turn the fan off" else "Set fan to $it%" }) {
+                    if (it != fan.percent) host.watch.fan(it, file) }
+            }) }
+            val others = status.fans.filter { !it.part }
+            if (others.isNotEmpty()) add(ui.text("The printer runs these by itself, to keep its electronics and tools cool.", 14, ui.look.soft), 16)
+            others.forEachIndexed { i, fan -> add(ui.row().apply {
+                fill(ui.text(fan.name, 15))
+                addView(ui.text(say(fan), 15, ui.look.soft))
+            }, if (i == 0) 10 else 8) }
+        }
+    }
+
+    private fun degrees(heat: PrinterStatus.Heat) = "${heat.now.roundToInt()}°" + if (heat.target > 0) " of ${heat.target.roundToInt()}°" else ", off"
 
     /** Whether the running print has parts that can be left out. */
     val skippable get() = host.watch.status?.takeIf { it.state == PrinterStatus.State.PRINTING }
@@ -206,6 +329,7 @@ internal class PrinterSheets(private val host: MainActivity) {
     }
 
     private companion object {
+        const val IDLE = "Only heat it when someone is near the printer. OpenCreator normally turns the heat off after 10 minutes without a print."
         val MORE = listOf("Red" to "#C12E1F", "Orange" to "#FF6A13", "Green" to "#00AE42", "Blue" to "#0A2989", "Purple" to "#5E43B7", "Gray" to "#8E9089")
     }
 }

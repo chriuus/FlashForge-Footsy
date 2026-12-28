@@ -13,9 +13,18 @@ internal data class PrinterStatus(val state: State, val file: String = "", val p
                                   /** Percent of the sliced speed. */
                                   val speed: Int? = null,
                                   /** Whether the chamber light is on. Null when there is none. */
-                                  val light: Boolean? = null) {
+                                  val light: Boolean? = null,
+                                  /** Percent of the sliced amount of filament. */
+                                  val flow: Int? = null,
+                                  /** The toolhead in use, 1 to 4. */
+                                  val head: Int? = null,
+                                  /** The part cooling fan comes first when there is one. */
+                                  val fans: List<Fan> = emptyList()) {
     enum class State { IDLE, PRINTING, PAUSED, FINISHED, CANCELED, FAILED, NOT_READY }
-    data class Heat(val now: Double, val target: Double)
+    /** [head] is the toolhead, 1 to 4, or 0 for the bed. */
+    data class Heat(val now: Double, val target: Double, val head: Int = 0)
+    data class Fan(val name: String, val percent: Int, val turns: Int?, val part: Boolean = false)
+    val fan get() = fans.firstOrNull { it.part }
     val active get() = state == State.PRINTING || state == State.PAUSED
     /** The first layer has begun. A file from another slicer may not count its layers. */
     val under get() = layer?.let { it >= 1 } ?: (elapsed > 0)
@@ -42,7 +51,7 @@ internal class PrinterWatch(private val mine: MyPrinter, private val changed: ()
         private set
     /** What the printer was just told and has not confirmed yet. */
     val order get() = pending
-    /** The speed or the light is being changed. */
+    /** The speed, the light or something like it is being changed. */
     val changing get() = busy
     private var aiAfter = 0L
     private var missed = 0
@@ -87,6 +96,10 @@ internal class PrinterWatch(private val mine: MyPrinter, private val changed: ()
     }
     fun speed(percent: Int, file: String) = change { it.speed(percent, file) }
     fun light(on: Boolean) = change { it.light(on) }
+    fun flow(percent: Int, file: String) = change { it.flow(percent, file) }
+    /** [file] is the running print, or null when the printer is free. The same goes for [fan]. */
+    fun heat(head: Int?, celsius: Int, file: String?) = change { it.heat(head, celsius, file) }
+    fun fan(percent: Int, file: String?) = change { it.fan(percent, file) }
     private fun change(work: (PrinterLink) -> Unit) {
         if (pending != null || busy || mine.address == null) return
         busy = true

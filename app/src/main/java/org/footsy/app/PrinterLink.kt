@@ -115,7 +115,7 @@ internal class PrinterLink(address: String) {
 
     /** What the printer is doing right now. */
     fun status(): PrinterStatus = progress(query(locate(), listOf("webhooks", "print_stats", "display_status", "virtual_sdcard",
-        "heater_bed", "extruder", "extruder1", "extruder2", "extruder3", "gcode_move", LIGHT)))
+        BED) + HEADS + listOf("toolhead", "gcode_move", LIGHT) + FANS.keys))
 
     /** The time estimate and picture of a file that the printer is working on. */
     fun about(file: String): PrintFile {
@@ -216,10 +216,12 @@ internal class PrinterLink(address: String) {
         requireSame(sent)
         requireIdle()
         val base = locate()
-        // Klipper keeps a changed speed after a print. A new one starts as it was sliced.
-        if ((progress(query(base, listOf("gcode_move"))).speed ?: 100) != 100) try { script("M220 S100", "") } catch (_: PrinterProblem) {
-            throw PrinterProblem("The printer is still set to another speed and did not change it back to 100%. Nothing was started. Try again.")
-        }
+        // Klipper keeps a changed speed and flow after a print. A new one starts as it was sliced.
+        val old = progress(query(base, listOf("gcode_move")))
+        for ((now, line, what) in listOf(Triple(old.speed, "M220 S100", "speed"), Triple(old.flow, "M221 S100", "flow")))
+            if ((now ?: 100) != 100) try { script(line, "") } catch (_: PrinterProblem) {
+                throw PrinterProblem("The printer is still set to another $what and did not change it back to 100%. Nothing was started. Try again.")
+            }
         command(base, START, JsonObject().apply { addProperty("filename", sent.name) }.toString(), "The printer refused to start.", UNCLEAR)
     }
 
@@ -265,16 +267,81 @@ internal class PrinterLink(address: String) {
      */
     fun speed(percent: Int, file: String) {
         require(percent in SPEEDS)
-        fun now() = progress(query(locate(), listOf("webhooks", "print_stats", "gcode_move")))
-        val before = now()
-        fun no(why: String): Nothing = throw PrinterProblem("$why Nothing was sent.")
-        if (before.file != file) no("The printer is printing something else now.")
-        if (before.state == PrinterStatus.State.PAUSED) no("Resume the print first. The speed can only be changed while the printer is printing.")
-        if (before.state != PrinterStatus.State.PRINTING) no("The printer is not printing now.")
-        if (!before.under) no("The first layer has not started yet. Try again in a moment.")
-        if (before.speed == null) no("The printer does not report its speed.")
-        try { script("M220 S$percent", "The printer did not confirm the new speed. Look at it again in a moment. Footsy did not send it twice.") } catch (e: StartUnclear) {
-            if (runCatching { now() }.getOrNull()?.speed != percent) throw e
+        if (progress(printing(file, listOf("gcode_move"))).speed == null) no("The printer does not report its speed.")
+        send("M220 S$percent", "speed") { progress(query(locate(), listOf("gcode_move"))).speed == percent }
+    }
+
+    /** Sets how much filament the print of [file] gets, in percent of the sliced amount. The same rules as for the speed. */
+    fun flow(percent: Int, file: String) {
+        require(percent in Limits.FLOW)
+        if (progress(printing(file, listOf("gcode_move"))).flow == null) no("The printer does not report its flow.")
+        send("M221 S$percent", "flow") { progress(query(locate(), listOf("gcode_move"))).flow == percent }
+    }
+
+    /**
+     * Sets the target of the nozzle on [head], 1 to 4, or of the bed when [head] is null. It never waits for the temperature.
+     * During the print of [file] only the tool in use can change, only within the limits of its filament and never to zero:
+     * OpenCreator would push filament through a cold nozzle. Without a print, [file] is null and zero switches the heater off.
+     */
+    fun heat(head: Int?, celsius: Int, file: String?) {
+        require(head == null || head in 1..HEADS.size)
+        val heater = if (head == null) BED else HEADS[head - 1]
+        val place = if (head == null) "the bed" else "this nozzle"
+        val tool = if (file == null) { free(celsius == 0); head } else {
+            val raw = printing(file, listOf("toolhead", CHANGER))
+            val now = progress(raw).head ?: no("The printer does not say which tool it uses.")
+            if (raw[CHANGER].fields()["busy"].flag()) no("The printer is changing tools. Try again in a moment.")
+            if (head != null && head != now) no("The printer uses another tool now.")
+            now
+        }
+        if (celsius != 0 || file != null) {
+            val family = tool?.let { Limits.family(Limits.on(it, spools()))
+                ?: no("Footsy knows safe temperatures for PLA and PETG only, and the printer does not report one of them on Tool $it. Use the printer’s screen.") }
+            val range = when {
+                head != null -> Limits.nozzle(family!!)
+                else -> Limits.HOLD..Limits.bed(family ?: "PETG")
+            }
+            if (celsius !in range) no("Footsy sets $place to ${range.first} to ${range.last} °C${family?.let { " for $it" }.orEmpty()}.")
+        }
+        if (query(locate(), listOf(heater))[heater].fields()["target"].number() == null) no("The printer does not report $place.")
+        send("SET_HEATER_TEMPERATURE HEATER=$heater TARGET=$celsius", "temperature") {
+            query(locate(), listOf(heater))[heater].fields()["target"].number() == celsius.toDouble() }
+    }
+
+    /** Sets the part cooling fan. All other fans belong to OpenCreator, which runs them by temperature. */
+    fun fan(percent: Int, file: String?) {
+        require(percent in 0..100)
+        if (file == null) free(percent == 0) else printing(file, emptyList())
+        fun now() = progress(query(locate(), listOf(PART_FAN))).fan?.percent
+        if (now() == null) no("The printer does not report this fan.")
+        send("SET_FAN_SPEED FAN=${PART_FAN.substringAfter(' ')} SPEED=${percent / 100.0}", "fan speed") { now() == percent }
+    }
+
+    private fun no(why: String): Nothing = throw PrinterProblem("$why Nothing was sent.")
+
+    /** The status with [more] in it. Refuses unless [file] is being printed, past its start and not paused. */
+    private fun printing(file: String, more: List<String>): JsonObject {
+        val raw = query(locate(), listOf("webhooks", "print_stats") + more)
+        val now = progress(raw)
+        if (now.file != file) no("The printer is printing something else now.")
+        if (now.state == PrinterStatus.State.PAUSED) no("Resume the print first. This can only be changed while the printer is printing.")
+        if (now.state != PrinterStatus.State.PRINTING) no("The printer is not printing now.")
+        if (!now.under) no("The first layer has not started yet. Try again in a moment.")
+        return raw
+    }
+
+    /** Refuses while something prints. Switching [off] is fine when the printer is only busy, because heat should never have to wait. */
+    private fun free(off: Boolean) {
+        if (!off) return requireIdle()
+        val state = progress(query(locate(), listOf("webhooks", "print_stats"))).state
+        if (state == PrinterStatus.State.NOT_READY) no("The printer is not ready.")
+        if (state == PrinterStatus.State.PRINTING || state == PrinterStatus.State.PAUSED) no("A print is running now.")
+    }
+
+    /** One line, sent once. When the answer is lost, [done] tells whether it arrived. */
+    private fun send(line: String, what: String, done: () -> Boolean) {
+        try { script(line, "The printer did not confirm the new $what. Look at it again in a moment. Footsy did not send it twice.") } catch (e: StartUnclear) {
+            if (!runCatching(done).getOrDefault(false)) throw e
         }
     }
 
@@ -459,8 +526,16 @@ internal class PrinterLink(address: String) {
         private const val SCRIPT = "/printer/gcode/script"
         /** The name in OpenCreator's configuration. */
         private const val LIGHT = "led chamber_led"
+        private const val BED = "heater_bed"
+        private val HEADS = listOf("extruder", "extruder1", "extruder2", "extruder3")
+        private const val CHANGER = "creator5_toolchanger"
+        private const val PART_FAN = "fan_generic fanM106"
+        /** Names as on the printer's screen, but with toolheads counted from 1. The chamber fans exist on the Pro only. */
+        private val FANS = linkedMapOf(PART_FAN to "Part cooling", "fan_generic heat_ctl_fan" to "Heat control", "fan_generic pcb_fan" to "Mainboard",
+            "fan_generic chamber_fan" to "Chamber exhaust", "fan_generic chamber_loop_fan" to "Chamber recirculation", "fan_generic chamber_cool_fan" to "Chamber cooling",
+            "heater_fan heat_fan" to "Heatbreak 1", "heater_fan heat_fan1" to "Heatbreak 2", "heater_fan heat_fan2" to "Heatbreak 3", "heater_fan heat_fan3" to "Heatbreak 4")
         /** Speeds to choose from, in percent. The upper end stays moderate: Klipper would accept anything. */
-        val SPEEDS = listOf(50, 75, 100, 110, 125)
+        val SPEEDS = listOf(50, 75, 100, 110, 125, 150)
         private const val CAMERAS = "/server/webcams/list"
         private const val AI_PORT = 7180
         private const val LIMIT = 1 shl 20
@@ -522,10 +597,11 @@ internal class PrinterLink(address: String) {
             val hooks = status["webhooks"].fields()
             val stats = status["print_stats"].fields()
             val info = stats["info"].fields()
-            fun heat(name: String) = status[name].fields().let { h ->
+            fun heat(name: String, head: Int) = status[name].fields().let { h ->
                 val now = h["temperature"].number() ?: return@let null
-                PrinterStatus.Heat(now, h["target"].number() ?: 0.0)
+                PrinterStatus.Heat(now, h["target"].number() ?: 0.0, head)
             }
+            fun factor(name: String) = status["gcode_move"].fields()[name].number()?.takeIf { it in .01..100.0 }?.let { Math.round(it * 100).toInt() }
             val ready = hooks["state"].text() == "ready"
             val state = if (!ready) PrinterStatus.State.NOT_READY else when (stats["state"].text()) {
                 "printing" -> PrinterStatus.State.PRINTING
@@ -540,11 +616,14 @@ internal class PrinterLink(address: String) {
                 ?: status["virtual_sdcard"].fields()["progress"].number() ?: 0.0
             return PrinterStatus(state, stats["filename"].text().orEmpty(), done.coerceIn(0.0, 1.0),
                 stats["print_duration"].number() ?: 0.0, info["current_layer"].number()?.toInt(), info["total_layer"].number()?.toInt()?.takeIf { it > 0 },
-                listOf("extruder", "extruder1", "extruder2", "extruder3").mapNotNull(::heat), heat("heater_bed"),
+                HEADS.mapIndexedNotNull { i, name -> heat(name, i + 1) }, heat(BED, 0),
                 ((if (ready) stats["message"] else hooks["state_message"]).text().orEmpty()).lineSequence().firstOrNull().orEmpty()
                     .filter { !it.isISOControl() }.take(200),
-                status["gcode_move"].fields()["speed_factor"].number()?.takeIf { it in .01..100.0 }?.let { Math.round(it * 100).toInt() },
-                status[LIGHT].fields()["color_data"].list().firstOrNull().list().map { it.number() }.takeIf { it.size == 4 && null !in it }?.any { it!! > 0 })
+                factor("speed_factor"),
+                status[LIGHT].fields()["color_data"].list().firstOrNull().list().map { it.number() }.takeIf { it.size == 4 && null !in it }?.any { it!! > 0 },
+                factor("extrude_factor"), HEADS.indexOf(status["toolhead"].fields()["extruder"].text()).takeIf { it >= 0 }?.plus(1),
+                FANS.mapNotNull { (key, name) -> status[key].fields().let { fan -> fan["speed"].number()?.let {
+                    PrinterStatus.Fan(name, Math.round(it.coerceIn(0.0, 1.0) * 100).toInt(), fan["rpm"].number()?.let { r -> Math.round(r).toInt() }, key == PART_FAN) } } })
         }
 
         internal fun parts(status: JsonObject): PrintParts {

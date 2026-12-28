@@ -38,9 +38,17 @@ class PrinterSendTest {
         var elapsed = "0.0"
         var objects = listOf("FROG_ID_0_COPY_0", "FROG_ID_0_COPY_1", "LILY.STL_ID_1_COPY_0")
         val gone = java.util.concurrent.CopyOnWriteArrayList<String>()
+        var flow = "1.0"; var fan: String? = "0.3"; var head = "extruder"; var busy = false
+        val heat = java.util.concurrent.ConcurrentHashMap(mapOf("extruder" to 235.0, "extruder1" to 0.0, "extruder2" to 0.0, "extruder3" to 0.0, "heater_bed" to 85.0))
+        /** Materials on the four toolheads. */
+        var loaded = listOf("PETG-HF", "PLA+", "", "ABS")
+        var map = listOf(0, 1, 2, 3)
         var speed = "1.0"; var light: String? = "[[0.0,0.0,0.0,1.0]]"
         var script: (String) -> Pair<Int, String>? = {
             if (it.startsWith("M220 S")) speed = "${it.substring(6).toInt() / 100.0}"
+            else if (it.startsWith("M221 S")) flow = "${it.substring(6).toInt() / 100.0}"
+            else if (it.startsWith("SET_FAN_SPEED FAN=fanM106 SPEED=")) fan = it.substringAfterLast('=')
+            else if (it.startsWith("SET_HEATER_TEMPERATURE HEATER=")) heat[it.substringAfter("HEATER=").substringBefore(' ')] = it.substringAfterLast('=').toDouble()
             else if (it.startsWith("SET_LED LED=chamber_led WHITE=")) light = "[[0.0,0.0,0.0,${it.substring(30, 31)}.0]]"
             else gone.add(it.removePrefix("EXCLUDE_OBJECT NAME=")); 200 to """{"result":"ok"}""" }
         var start: () -> Pair<Int, String>? = { 200 to """{"result":"ok"}""" }
@@ -59,9 +67,20 @@ class PrinterSendTest {
                     "excluded_objects":[${gone.joinToString { "\"$it\"" }}],"current_object":"FROG_ID_0_COPY_0"}}}}"""
             r.line.startsWith("GET /printer/objects/query?webhooks&print_stats&idle_timeout ") ->
                 200 to """{"result":{"status":{"webhooks":{"state":"$printer"},"print_stats":{"state":"$job","filename":"$file"},"idle_timeout":{"state":"$idle"}}}}"""
-            r.line.startsWith("GET /printer/objects/query?gcode_move ") -> 200 to """{"result":{"status":{"gcode_move":{"speed_factor":$speed}}}}"""
+            r.line.startsWith("GET /printer/objects/query?gcode_move ") -> 200 to """{"result":{"status":{"gcode_move":{"speed_factor":$speed,"extrude_factor":$flow}}}}"""
             r.line.startsWith("GET /printer/objects/query?webhooks&print_stats&gcode_move ") ->
-                200 to """{"result":{"status":{"webhooks":{"state":"$printer"},"print_stats":{"state":"$job","filename":"$file","print_duration":$elapsed,"info":{"current_layer":$layer}},"gcode_move":{"speed_factor":$speed}}}}"""
+                200 to """{"result":{"status":{"webhooks":{"state":"$printer"},"print_stats":{"state":"$job","filename":"$file","print_duration":$elapsed,"info":{"current_layer":$layer}},
+                    "gcode_move":{"speed_factor":$speed,"extrude_factor":$flow}}}}"""
+            r.line.startsWith("GET /printer/objects/query?webhooks&print_stats ") || r.line.startsWith("GET /printer/objects/query?webhooks&print_stats&toolhead&creator5_toolchanger ") ->
+                200 to """{"result":{"status":{"webhooks":{"state":"$printer"},"print_stats":{"state":"$job","filename":"$file","print_duration":$elapsed,"info":{"current_layer":$layer}},
+                    "toolhead":{"extruder":"$head"},"creator5_toolchanger":{"busy":$busy}}}}"""
+            r.line.startsWith("GET /printer/objects/query?fan_generic%20fanM106 ") -> 200 to """{"result":{"status":{"fan_generic fanM106":{"speed":$fan}}}}"""
+            r.line.startsWith("GET /printer/objects/list ") -> 200 to """{"result":{"objects":["AFC",${(0..3).joinToString { "\"AFC_lane extruder$it\"" }}]}}"""
+            r.line.startsWith("GET /printer/objects/query?AFC ") -> 200 to """{"result":{"status":{"AFC":{"lanes":[${(0..3).joinToString { "\"extruder$it\"" }}]}}}}"""
+            r.line.startsWith("GET /printer/objects/query?AFC_lane") -> 200 to """{"result":{"status":{${(0..3).joinToString {
+                "\"AFC_lane extruder$it\":{\"load\":true,\"map\":[\"T${map[it]}\"],\"material\":\"${loaded[it]}\",\"color\":\"#112233\"}" }}}}}"""
+            Regex("GET /printer/objects/query[?](extruder[1-3]?|heater_bed) .*").matches(r.line) -> r.line.substringAfter('?').substringBefore(' ').let { name ->
+                200 to """{"result":{"status":{"$name":{${heat[name]?.let { "\"temperature\":25.0,\"target\":$it" }.orEmpty()}}}}}""" }
             r.line.startsWith("GET /printer/objects/query?led%20chamber_led ") ->
                 200 to """{"result":{"status":{"led chamber_led":${light?.let { "{\"color_data\":$it}" } ?: "{}"}}}}"""
             else -> 500 to "{}"
@@ -270,6 +289,87 @@ class PrinterSendTest {
         script = { null }; problem("later") { link.light(false) }
         light = null; problem("does not report a chamber light") { link.light(true) }
         assertEquals(3, posts.size)
+    }
+
+    private fun Fake.unsent(part: String, run: () -> Unit) {
+        val before = posts.size
+        assertTrue(problem(part, run).message!!.let { it.endsWith("Nothing was sent.") || it.startsWith("The printer is printing.") || it.startsWith("The printer is busy") || it.startsWith("The printer is not ready") })
+        assertEquals(before, posts.size)
+    }
+
+    @Test fun changesTheFlowOfTheShownPrintOnly() = printer { link ->
+        running()
+        for (percent in listOf(80, 97, 100, 120)) { link.flow(percent, name); assertEquals(percent / 100.0, flow.toDouble(), 1e-9) }
+        assertEquals(listOf(80, 97, 100, 120).map { "M221 S$it" }, scripts)
+        layer = "0"; unsent("first layer") { link.flow(95, name) }; layer = "3"
+        job = "paused"; unsent("Resume the print first") { link.flow(95, name) }; job = "printing"
+        unsent("something else") { link.flow(95, "other.gcode") }
+        flow = "null"; unsent("does not report") { link.flow(95, name) }; flow = "1.0"
+        for (bad in listOf(0, 79, 121)) assertThrows(IllegalArgumentException::class.java) { link.flow(bad, name) }
+        script = { null }; problem("did not confirm the new flow") { link.flow(95, name) }
+        script = { flow = "0.95"; null }; link.flow(95, name)
+        assertEquals(6, posts.size)
+    }
+
+    @Test fun heatsOnlyTheToolInUseWhilePrinting() = printer { link ->
+        running()
+        link.heat(1, 240, name); link.heat(null, 80, name)
+        assertEquals(listOf("SET_HEATER_TEMPERATURE HEATER=extruder TARGET=240", "SET_HEATER_TEMPERATURE HEATER=heater_bed TARGET=80"), scripts)
+        // Never cold: OpenCreator would push filament through anyway.
+        for (bad in listOf(0, 25, 209, 261, 350)) unsent("210 to 260") { link.heat(1, bad, name) }
+        for (bad in listOf(0, 34, 91, 130)) unsent("35 to 90") { link.heat(null, bad, name) }
+        unsent("another tool") { link.heat(2, 210, name) }
+        busy = true; unsent("changing tools") { link.heat(1, 235, name) }; busy = false
+        layer = "0"; unsent("first layer") { link.heat(1, 235, name) }; layer = "3"
+        job = "paused"; unsent("Resume the print first") { link.heat(1, 235, name) }; job = "printing"
+        unsent("something else") { link.heat(null, 80, "other.gcode") }
+        unsent("is printing") { link.heat(1, 235, null) }; unsent("print is running") { link.heat(1, 0, null) }
+        head = "extruder1"; unsent("180 to 240 °C for PLA") { link.heat(2, 245, name) }; unsent("35 to 70") { link.heat(null, 85, name) }
+        head = "extruder2"; unsent("PLA and PETG only") { link.heat(3, 220, name) }; unsent("PLA and PETG only") { link.heat(null, 60, name) }
+        head = "extruder3"; unsent("PLA and PETG only") { link.heat(4, 240, name) }
+        head = "stepper"; unsent("which tool") { link.heat(1, 235, name) }
+        // The tool map does not matter for what sits on a toolhead.
+        head = "extruder1"; map = listOf(1, 0, 2, 3); link.heat(2, 215, name)
+        assertEquals("SET_HEATER_TEMPERATURE HEATER=extruder1 TARGET=215", scripts.last())
+        script = { null }; problem("did not confirm the new temperature") { link.heat(2, 220, name) }
+        script = { heat["extruder1"] = 225.0; null }; link.heat(2, 225, name)
+        assertThrows(IllegalArgumentException::class.java) { link.heat(5, 200, name) }
+    }
+
+    @Test fun preheatsWithinTheLimitsOfTheFilament() = printer { link ->
+        link.heat(2, 220, null); link.heat(null, 85, null)
+        unsent("180 to 240 °C for PLA") { link.heat(2, 250, null) }
+        unsent("35 to 90") { link.heat(null, 100, null) }
+        unsent("on Tool 4") { link.heat(4, 240, null) }
+        idle = "Printing"; unsent("busy") { link.heat(2, 200, null) }
+        // Switching off always works, also for filament that Footsy does not know.
+        for (head in listOf(1, 2, 3, 4, null)) link.heat(head, 0, null)
+        assertTrue(heat.values.all { it == 0.0 })
+        assertEquals(7, posts.size)
+        heat.remove("heater_bed"); unsent("does not report the bed") { link.heat(null, 0, null) }
+        printer = "shutdown"; unsent("not ready") { link.heat(2, 0, null) }; unsent("not ready") { link.heat(2, 220, null) }
+    }
+
+    @Test fun setsOnlyThePartFan() = printer { link ->
+        running()
+        for (percent in listOf(0, 7, 29, 30, 100)) link.fan(percent, name)
+        assertEquals(listOf("0.0", "0.07", "0.29", "0.3", "1.0").map { "SET_FAN_SPEED FAN=fanM106 SPEED=$it" }, scripts)
+        job = "paused"; unsent("Resume the print first") { link.fan(50, name) }
+        unsent("running now") { link.fan(0, null) }
+        job = "standby"; link.fan(50, null); assertEquals("0.5", fan)
+        fan = null; unsent("does not report this fan") { link.fan(20, null) }
+        for (bad in listOf(-1, 101)) assertThrows(IllegalArgumentException::class.java) { link.fan(bad, null) }
+    }
+
+    @Test fun aNewPrintStartsWithTheSlicedFlow() = printer { link ->
+        size = 2000; flow = "0.9"
+        val sent = Sent(name, 2000, 1000.5)
+        link.start(sent)
+        assertEquals("""{"script":"M221 S100"}""", posts.first().body.decodeToString())
+        assertEquals(2, posts.size)
+        flow = "1.1"; script = { null }
+        problem("another flow") { link.start(sent) }
+        assertEquals(1, posts.count { it.line.contains("/print/start") })
     }
 
     @Test fun aNewPrintStartsAtTheSlicedSpeed() = printer { link ->
