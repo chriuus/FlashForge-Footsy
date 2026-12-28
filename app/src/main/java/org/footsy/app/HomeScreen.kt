@@ -22,6 +22,18 @@ internal class HomeScreen(private val host: MainActivity) : ScrollView(host) {
     private val printer = ui.card()
     private val recent = ui.column()
     private var shown: Any? = null
+    private val camera = CameraView(host, false)
+    private val live = FrameLayout(host).apply {
+        background = ui.shape(look.surface, 24)
+        clipToOutline = true
+        visibility = View.GONE // Until there is a picture.
+        contentDescription = "Camera. Open it full screen"
+        addView(camera, FrameLayout.LayoutParams(-1, -2))
+        at(ui.round(R.drawable.ic_expand, "Full screen") { host.showCamera() }.apply { importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO },
+            Gravity.BOTTOM or Gravity.END, ui.dp(44))
+        (getChildAt(1).layoutParams as FrameLayout.LayoutParams).setMargins(0, 0, ui.dp(10), ui.dp(10))
+        setOnClickListener { host.showCamera() }
+    }
 
     init {
         setBackgroundColor(look.ground)
@@ -42,6 +54,8 @@ internal class HomeScreen(private val host: MainActivity) : ScrollView(host) {
             addView(ui.text("Footsy", 28, look.ink, 800).apply { setPadding(ui.dp(12), 0, 0, 0); letterSpacing = -.02f })
         })
         page.add(printer, 18)
+        page.add(live, 12)
+        camera.changed = { live.visibility = if (camera.fresh) View.VISIBLE else View.GONE }
         page.add(ui.button(context.getString(R.string.open_file), Ui.Kind.MAIN, R.drawable.ic_open) { host.pick() }, 16)
         page.add(ui.button("Find models on MakerWorld", Ui.Kind.QUIET, R.drawable.ic_web) {
             runCatching { host.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://makerworld.com/"))) }
@@ -57,7 +71,7 @@ internal class HomeScreen(private val host: MainActivity) : ScrollView(host) {
         val mine = host.mine
         val watch = host.watch
         val status = watch.status
-        val key = listOf(mine.address, status, watch.problem, mine.spools, watch.left?.let(::duration), watch.picture)
+        val key = listOf(mine.address, status, watch.problem, mine.spools, watch.left?.let(::duration), watch.picture, watch.ai, watch.order)
         if (key == shown) return
         shown = key
         printer.removeAllViews()
@@ -130,6 +144,25 @@ internal class HomeScreen(private val host: MainActivity) : ScrollView(host) {
             s.nozzles.filter { it.target > 0 }.maxByOrNull { it.now }?.let { "Nozzle ${it.now.roundToInt()}°" },
             s.bed?.let { "Bed ${it.now.roundToInt()}°" })
         if (heat.isNotEmpty()) add(ui.text(heat.joinToString("   ·   "), 14, look.soft), 8)
+        host.watch.ai?.let { ai ->
+            val (text, good) = when {
+                ai.raised -> "AI check: your print may have failed" to false
+                ai.error.isNotEmpty() -> "AI check has a problem" to false
+                ai.score == null -> "AI check is on" to true
+                ai.doubt -> "AI check: keeping an eye on it" to false
+                else -> "AI check: looks fine" to true
+            }
+            add(ui.note(text, good).apply { setOnClickListener { host.sheets.ai() } }, 12)
+        }
+        val order = host.watch.order
+        if (order != null) add(ui.busy(when (order) { Order.PAUSE -> "Pausing"; Order.RESUME -> "Resuming"; Order.CANCEL -> "Canceling" }), 12)
+        else add(LinearLayout(host).apply {
+            val main = if (s.state == State.PAUSED) ui.button("Resume", icon = R.drawable.ic_play) { host.sheets.order(Order.RESUME) }
+                else ui.button("Pause", icon = R.drawable.ic_pause) { host.sheets.order(Order.PAUSE) }
+            addView(main, LinearLayout.LayoutParams(0, -2, 1f))
+            addView(ui.button("Cancel", icon = R.drawable.ic_stop) { host.sheets.order(Order.CANCEL) },
+                LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = ui.dp(10) })
+        }, 14)
     }
 
     /** Footsy's own files are named by time, which says nothing to a person. */

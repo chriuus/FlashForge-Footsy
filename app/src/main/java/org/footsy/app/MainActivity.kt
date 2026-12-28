@@ -18,10 +18,11 @@ class MainActivity : Activity() {
     internal val mine by lazy { MyPrinter(this) }
     internal val recents by lazy { Recents(this) }
     internal val sheets by lazy { PrinterSheets(this) }
-    internal val watch by lazy { PrinterWatch(mine, { home?.refreshPrinter() }, { model?.spoolsRead() }) }
+    internal val watch by lazy { PrinterWatch(mine, { home?.refreshPrinter() }, { model?.spoolsRead() }, { sheets.alarm() },
+        { ui.tell("That didn’t work", it) }) }
 
     internal data class Session(val project: Project, val export: CreatorExport?, val item: Recents.Item)
-    private enum class At { HOME, MODEL, LAYERS }
+    private enum class At { HOME, MODEL, LAYERS, CAMERA }
     /** A file that is being read. It outlives a turned screen, and the last screen gets the result. Main thread only. */
     private class Opening(val source: Uri) {
         var result: Result<Session>? = null
@@ -47,9 +48,9 @@ class MainActivity : Activity() {
         else if (kept?.session != null) {
             session = kept.session
             model = ModelScreen(this, kept.session, kept.plate)
-            when (kept.at) { At.HOME -> goHome(); At.MODEL -> showModel(); At.LAYERS -> { showModel(); showLayers() } }
+            when (kept.at) { At.HOME -> goHome(); At.MODEL -> showModel(); At.LAYERS -> { showModel(); showLayers() }; At.CAMERA -> showCamera() }
         } else {
-            goHome()
+            if (kept?.at == At.CAMERA) showCamera() else goHome()
             val unfinished = savedInstanceState?.getString("opening")
             if (savedInstanceState == null) receive(intent)
             else if (unfinished != null) open(Uri.parse(unfinished))
@@ -59,12 +60,12 @@ class MainActivity : Activity() {
 
     override fun onSaveInstanceState(outState: Bundle) {
         opening?.let { outState.putString("opening", it.source.toString()) }
-        if (at != At.HOME) outState.putString("model", session?.item?.id)
+        if (at == At.MODEL || at == At.LAYERS) outState.putString("model", session?.item?.id)
         super.onSaveInstanceState(outState)
     }
     @Deprecated("Platform retention for the open model")
     override fun onRetainNonConfigurationInstance(): Any? =
-        if (session == null && opening == null) null else Kept(session, at, model?.plate ?: 0, opening)
+        if (session == null && opening == null && at != At.CAMERA) null else Kept(session, at, model?.plate ?: 0, opening)
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
@@ -191,6 +192,13 @@ class MainActivity : Activity() {
         layers = null
         home = HomeScreen(this)
         cover(home!!, null)
+    }
+
+    internal fun showCamera() {
+        at = At.CAMERA
+        home = null
+        layers = null
+        cover(CameraScreen(this), ::goHome)
     }
 
     private fun showModel() {

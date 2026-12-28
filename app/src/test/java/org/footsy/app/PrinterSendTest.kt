@@ -28,16 +28,22 @@ class PrinterSendTest {
             size = (text.substringAfter("octet-stream\r\n\r\n").substringBeforeLast("\r\n--footsy-")).length.toLong()
             201 to """{"item":{"path":"$name","root":"gcodes","size":$size,"modified":$modified},$flags,"action":"create_file"}"""
         }
+        var file = ""
+        var order: (String) -> Pair<Int, String>? = { path ->
+            job = when (path) { "pause" -> "paused"; "resume" -> "printing"; else -> "cancelled" }
+            200 to """{"result":"ok"}"""
+        }
         var start: () -> Pair<Int, String>? = { 200 to """{"result":"ok"}""" }
         val posts get() = seen.filter { it.line.startsWith("POST") }
 
         private fun answer(r: Request): Pair<Int, String>? = when {
             r.line.startsWith("POST /server/files/upload ") -> upload(r)
             r.line.startsWith("POST /printer/print/start ") -> start()
+            r.line.startsWith("POST /printer/print/") -> order(r.line.split(' ')[1].substringAfterLast('/'))
             r.line.startsWith("GET /server/files/metadata?filename=$name ") ->
                 if (size < 0) 404 to "{}" else 200 to """{"result":{"size":$size,"modified":$modified,"filename":"$name"}}"""
             r.line.startsWith("GET /printer/objects/query?webhooks&print_stats&idle_timeout ") ->
-                200 to """{"result":{"status":{"webhooks":{"state":"$printer"},"print_stats":{"state":"$job"},"idle_timeout":{"state":"$idle"}}}}"""
+                200 to """{"result":{"status":{"webhooks":{"state":"$printer"},"print_stats":{"state":"$job","filename":"$file"},"idle_timeout":{"state":"$idle"}}}}"""
             else -> 500 to "{}"
         }
 
@@ -175,6 +181,42 @@ class PrinterSendTest {
         // A clear refusal did not start anything, so the user may try again.
         start = { 400 to """{"error":{"code":400,"message":"No hotend\n temperature found"}}""" }
         assertFalse(problem("refused to start. No hotend temperature found") { link.start(sent) } is StartUnclear)
+    }
+
+    @Test fun pausesResumesAndCancelsThePrintThatIsShown() = printer { link ->
+        job = "printing"; file = "a b/frog.gcode"
+        link.order(Order.PAUSE, file); assertEquals("paused", job)
+        link.order(Order.RESUME, file); assertEquals("printing", job)
+        link.order(Order.CANCEL, file); assertEquals("cancelled", job)
+        assertEquals(listOf("pause", "resume", "cancel").map { "POST /printer/print/$it HTTP/1.1" }, posts.map { it.line })
+        assertTrue(posts.all { it.body.decodeToString() == "{}" })
+    }
+
+    @Test fun ordersNeverReachAnotherPrint() = printer { link ->
+        file = "frog.gcode"
+        for (idle in listOf("standby", "complete", "cancelled", "error")) for (order in Order.entries) {
+            job = idle; problem("nothing was sent") { link.order(order, file) }
+        }
+        job = "printing"; problem("nothing was sent") { link.order(Order.RESUME, file) }
+        job = "paused"; problem("nothing was sent") { link.order(Order.PAUSE, file) }
+        for (order in Order.entries) problem("nothing was sent") { link.order(order, "old.gcode") }
+        printer = "shutdown"; problem("nothing was sent") { link.order(Order.CANCEL, file) }
+        assertTrue(posts.isEmpty())
+    }
+
+    @Test fun ordersAreSentOnceEvenWithoutAnAnswer() = printer { link ->
+        job = "printing"; file = "frog.gcode"
+        order = { null }
+        assertTrue(problem("did not confirm") { link.order(Order.CANCEL, file) } is StartUnclear)
+        order = { 504 to "" }
+        assertTrue(problem("did not confirm") { link.order(Order.PAUSE, file) } is StartUnclear)
+        assertEquals(2, posts.size)
+        // The answer was lost, but the printer did it.
+        order = { job = "paused"; null }
+        link.order(Order.PAUSE, file)
+        order = { 400 to """{"error":{"message":"Printer is not printing"}}""" }
+        assertFalse(problem("refused. Printer is not printing") { link.order(Order.CANCEL, file) } is StartUnclear)
+        assertEquals(4, posts.size)
     }
 
     @Test fun comparesTheLoadedSpools() {

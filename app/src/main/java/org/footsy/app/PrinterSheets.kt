@@ -8,8 +8,8 @@ internal class PrinterSheets(private val host: MainActivity) {
     private val mine get() = host.mine
 
     fun address(then: () -> Unit) {
-        ui.ask("Connect your printer", "Enter the address you use to open Fluidd or Mainsail. Footsy reads the printer’s status and spools. " +
-            "It sends a file only when you tap Send to printer. The address stays on this phone.",
+        ui.ask("Connect your printer", "Enter the address you use to open Fluidd or Mainsail. Footsy reads the printer’s status, spools and camera. " +
+            "It sends files and orders only after you tap for them. The address stays on this phone.",
             mine.address.orEmpty(), "192.168.1.50", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI, 200, "Connect") { read(it, then) }
     }
 
@@ -31,6 +31,40 @@ internal class PrinterSheets(private val host: MainActivity) {
                     ui.tell("Couldn’t reach your printer", (it as? PrinterProblem)?.message ?: "Couldn’t read the printer.", "Change the address") { address(then) }
                 }
             }
+        }
+    }
+
+    /** Asks before anything is sent, because a wrong tap can ruin a print. */
+    fun order(what: Order) {
+        val file = host.watch.status?.takeIf { it.state in what.from }?.file ?: return
+        fun sheet(title: String, message: String, yes: String, icon: Int, no: String) = ui.list(title, message, listOf(
+            Ui.Item(yes, icon = icon) { host.watch.tell(what, file) }, Ui.Item(no, icon = R.drawable.ic_back) {}))
+        when (what) {
+            Order.PAUSE -> sheet("Pause this print?", "You can resume it here or on the printer.", "Pause the print", R.drawable.ic_pause, "Keep printing")
+            Order.RESUME -> sheet("Resume this print?", "Check that nothing is in the way of the nozzle.", "Resume the print", R.drawable.ic_play, "Stay paused")
+            Order.CANCEL -> sheet("Cancel this print?", "You can’t continue it afterwards. The printer stops and turns its heaters off.",
+                "Cancel the print", R.drawable.ic_stop, "Don’t cancel")
+        }
+    }
+
+    /** The AI check has seen the same problem several times. */
+    fun alarm() { ui.list("Your print may have failed", "The AI check on your printer sees a problem. Have a look before you decide.", listOfNotNull(
+        Ui.Item("Look at the camera", icon = R.drawable.ic_camera) { host.showCamera() },
+        if (host.watch.status?.state == PrinterStatus.State.PRINTING) Ui.Item("Pause the print", icon = R.drawable.ic_pause) { order(Order.PAUSE) } else null,
+        Ui.Item("It looks fine", icon = R.drawable.ic_check) {})) }
+
+    /** What the AI check does. Its settings stay on its own page. */
+    fun ai() {
+        val ai = host.watch.ai ?: return
+        ui.sheet("AI check", listOfNotNull(
+            if (ai.error.isNotEmpty()) "It reports a problem: ${ai.error}" else null,
+            ai.score?.let { "Chance of a problem at the last look: ${Math.round(it * 100)}%. It counts as a warning from ${Math.round(ai.warnAt * 100)}%." },
+            if (ai.pauses) "It pauses the print by itself when it is sure enough." else "It warns you, but does not pause the print by itself.",
+            "Alerts to your phone come from the Creator 5 AI plugin, for example through ntfy. They work without Footsy.").joinToString("\n\n")) { close ->
+            addView(ui.button("Open its page", Ui.Kind.QUIET, R.drawable.ic_web) {
+                close()
+                mine.address?.let { runCatching { host.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(PrinterLink(it).aiPage))) } }
+            })
         }
     }
 

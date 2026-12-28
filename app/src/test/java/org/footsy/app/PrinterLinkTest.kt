@@ -76,6 +76,63 @@ class PrinterLinkTest {
         }
     }
 
+    @Test fun findsTheCamera() {
+        fun camera(text: String) = PrinterLink.camera(JsonParser.parseString(text).asJsonArray.map { it.asJsonObject }, "printer.test")
+        assertNull(camera("[]"))
+        assertNull(camera("""[{"enabled":false,"stream_url":"/webcam/?action=stream"}]"""))
+        val own = "http://printer.test:8080/?action="
+        assertEquals(Camera(listOf("http://printer.test/webcam/?action=stream", own + "stream"), listOf("http://printer.test/webcam/?action=snapshot", own + "snapshot"), true, false, 180),
+            camera("""[{"enabled":false},{"enabled":true,"stream_url":"/webcam/?action=stream","snapshot_url":"/webcam/?action=snapshot","flip_horizontal":true,"rotation":180}]"""))
+        assertEquals(Camera(listOf("http://printer.test:8080/a", own + "stream"), listOf(own + "snapshot")),
+            camera("""[{"stream_url":"http://127.0.0.1:8080/a","snapshot_url":"http://localhost:8080/?action=snapshot"}]"""))
+        // Not an address on this printer, so only the usual one is left.
+        assertEquals(listOf(own + "stream"), camera("""[{"stream_url":"//evil.test/x"}]""")!!.streams)
+        assertEquals(listOf(own + "stream"), camera("""[{"stream_url":"file:///etc/passwd"}]""")!!.streams)
+        assertEquals("http://localhost.evil.test/", camera("""[{"stream_url":"http://localhost.evil.test/"}]""")!!.streams.first())
+    }
+
+    /** One raw answer for each request. */
+    private fun raw(answer: ByteArray, test: (String) -> Unit) = ServerSocket(0, 5, InetAddress.getByName("127.0.0.1")).use { server ->
+        thread(isDaemon = true) {
+            while (true) (runCatching { server.accept() }.getOrNull() ?: break).use {
+                val reader = it.getInputStream().bufferedReader()
+                while (!reader.readLine().isNullOrEmpty()) Unit
+                runCatching { it.getOutputStream().write(answer) }
+            }
+        }
+        test("http://127.0.0.1:${server.localPort}/x")
+    }
+
+    @Test fun readsPicturesFromTheStream() {
+        val link = PrinterLink("127.0.0.1")
+        val pictures = listOf("one\r\n\r\ntwo", "", "three--b").map { it.toByteArray() }.filter { it.isNotEmpty() }
+        val head = "HTTP/1.0 200 OK\r\nContent-Type: multipart/x-mixed-replace;boundary=b\r\n\r\n--b\r\n".toByteArray()
+        val body = pictures.fold(head) { all, p -> all + "Content-Type: image/jpeg\r\ncontent-length: ${p.size}\r\nX-Timestamp: 1.5\r\n\r\n".toByteArray() + p + "\r\n--b\r\n".toByteArray() }
+        fun read(answer: ByteArray, most: Int = 9): Pair<Boolean, List<String>> {
+            val got = mutableListOf<String>()
+            var good = false
+            raw(answer) { url -> good = link.stream(Camera(listOf(url), listOf(url))) { got.add(it.decodeToString()); got.size < most } }
+            return good to got
+        }
+        assertEquals(pictures.map { it.decodeToString() }, read(body).second)
+        assertEquals(true to listOf("one\r\n\r\ntwo"), read(body, 1))
+        assertEquals(false to emptyList<String>(), read("HTTP/1.0 200 OK\r\nContent-Type: text/html\r\n\r\nContent-Length: 3\r\n\r\nabc".toByteArray()))
+        assertEquals(emptyList<String>(), read(head + "Content-Length: 999999999\r\n\r\nabc".toByteArray()).second)
+        assertEquals(emptyList<String>(), read(head + "x".repeat(5000).toByteArray()).second)
+        raw("HTTP/1.0 200 OK\r\nContent-Type: image/jpeg\r\n\r\nJPG".toByteArray()) { url -> assertEquals("JPG", link.still(Camera(emptyList(), listOf(url))).decodeToString()) }
+        raw("HTTP/1.0 404 No\r\n\r\n".toByteArray()) { url -> assertThrows(PrinterProblem::class.java) { link.still(Camera(emptyList(), listOf(url))) } }
+        // Never a camera outside the home network.
+        assertThrows(PrinterProblem::class.java) { link.still(Camera(emptyList(), listOf("http://8.8.8.8/x"))) }
+    }
+
+    @Test fun readsTheAiCheck() {
+        fun read(text: String) = PrinterLink.ai(JsonParser.parseString(text).asJsonObject)
+        assertNull(read("{}")); assertNull(read("""{"printing":true}"""))
+        assertEquals(AiStatus(true, false, true, .42, .6, true, ""), read("""{"printing":true,"raised":false,"hits":1,"warn_at":0.6,"pause":true,"error":"",
+            "labels":[{"name":"ok","score":0.9,"alert":false},{"name":"issue","score":0.42,"alert":true}],"contribute":false}"""))
+        assertEquals(AiStatus(true, true, true, null, .6, false, "no camera"), read("""{"printing":true,"raised":true,"hits":3,"error":"no camera","labels":[{"name":"issue","score":null,"alert":true}]}"""))
+    }
+
     @Test fun readsEveryPrinterState() {
         fun read(text: String) = PrinterLink.progress(JsonParser.parseString(text).asJsonObject)
         fun state(word: String) = read("""{"webhooks":{"state":"ready"},"print_stats":{"state":"$word"}}""").state

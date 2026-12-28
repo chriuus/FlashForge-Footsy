@@ -51,11 +51,35 @@ Evidence on 2026-12-27: the checker accepted 24 earlier OpenCreator slices from 
 | Supports and brim | The owner stopped a large mixed print because it lifted, and wants supports as a basic option. Both are choices on the model screen: as in the file, off, or a small set of Orca’s own settings (tree, tree from the plate only, normal; 5 or 10 mm brim). A choice also replaces the setting of single models in the file. Implemented and sliced on an ARM64 phone with one to four tools, the tower and mixed colors. Every slice passed the G-code check. Not printed yet. Reminding PLA users about enclosure heat is not built. |
 | Screens | The owner asked for an intuitive, refined look instead of a developer screen. Home shows the printer and recent models. The model screen starts with the few choices most prints need, and **More options** opens the rest. Technical results sit behind **Details**. Light and dark follow the phone. |
 | Opening files | A 3MF can be opened from the browser’s download or shared to Footsy. Recent models stay as private copies. |
-| Watching a print | Status, progress, time left, temperatures and spools, read-only while the app is open. Tested with a pretend printer. |
+| Watching a print | Status, progress, time left, temperatures, spools and the camera while the app is open. The home screen loads a picture every three seconds, the full screen shows the live stream. Both stop when the app is left. Tested with a pretend printer. |
+| Pause, resume, cancel | Through Moonraker’s own print endpoints, so OpenCreator’s macros do the work. Footsy asks first, checks that the same file is still printing, and sends an order once. If the answer is lost, it reads the status instead of repeating. Tested with a pretend printer only. |
 | Plate editing | Standard Orca editing on the phone: select several objects and drag them together, undo and redo, and turn printing on or off per object. Edits reach the converted file and mark an earlier slice as out of date. Implemented. Models that are off are left out of the copy, including their colors. Rotation, scaling, copies and automatic arranging are not built. The overlap warning still compares rectangles. |
-| Failure detection | Work with the Creator 5 AI service and ntfy alerts that the user already runs. Show its status and warnings in Footsy and keep it running independently. Do not change its photo sharing setting. Planned, starting read-only. |
+| Failure detection | Footsy reads the status of the Creator 5 AI plugin (port 7180) during a print and warns once when it raises an alarm. It never changes the plugin’s settings, including photo sharing. Alerts with the app closed stay with the plugin and ntfy. |
 | Rows follow tools | A color is written on the project row of its chosen tool because Orca derives T numbers from rows. Recording the choice only in filament_map had no effect. |
 | Open development | Keep code and shareable fixtures in Git. Keep account data, machine addresses, private projects and signing material local. Maintain a separate desktop converter throughout. |
+
+## Compared with Flash Studio and Bambu Handy
+
+Looked at on the owner’s phone on 2026-12-27: Flash Studio 1.22.0 (its printer page was offline, because it needs the stock firmware) and Bambu Handy with a Bambu Lab printer.
+
+| Feature | Flash Studio | Handy | Footsy |
+| --- | --- | --- | --- |
+| Pause, cancel, camera | Not seen, printer offline | Yes | Yes |
+| Infill and wall count | Yes, with speed and strength bars | Not on the pages seen | **Missing** |
+| Rotate, scale, copy a model | Yes | Copies only | **Missing** (move only) |
+| Change a part’s color | Yes | In its 3D preview | By tool, not by part |
+| Skip a failed part while printing | Yes, set before the print | Yes | **Missing** |
+| Timelapse | Yes | Yes, with a library | **Missing** |
+| Models built in | Own library | MakerWorld | Opens MakerWorld in the browser |
+| Print speed and light | Not seen | Yes | **Missing** |
+| Print again, history | Not seen | Yes | Recent models only |
+| Queue | Not seen | Yes | No |
+| Supports and brim | Yes | Not on the pages seen | Yes |
+| Match loaded spools | Yes | Yes | Yes, also mixes colors |
+| More than four colors | Not seen | Not seen | Yes |
+| Real layer preview, any 3MF, no account | Not seen | Not seen | Yes |
+
+Planned order: infill and walls; rotate, scale and copy; skip a part; speed and light; timelapse; MakerWorld built in. Skipping, speed, light and timelapse need commands that Footsy does not send today, so each one needs a review against OpenCreator’s documentation first.
 
 ## The intended phone workflow
 

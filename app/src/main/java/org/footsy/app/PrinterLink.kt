@@ -43,10 +43,30 @@ internal class FileGone(message: String) : PrinterProblem(message)
 /** A file on the printer, as the printer described it right after the upload. */
 internal data class Sent(val name: String, val size: Long, val modified: Double)
 
+/** What the user can tell a running print to do. The printer’s own macros carry it out. */
+internal enum class Order(val path: String, val from: Set<PrinterStatus.State>, val done: Set<PrinterStatus.State>) {
+    PAUSE("/printer/print/pause", setOf(PrinterStatus.State.PRINTING), setOf(PrinterStatus.State.PAUSED)),
+    RESUME("/printer/print/resume", setOf(PrinterStatus.State.PAUSED), setOf(PrinterStatus.State.PRINTING)),
+    CANCEL("/printer/print/cancel", setOf(PrinterStatus.State.PRINTING, PrinterStatus.State.PAUSED),
+        setOf(PrinterStatus.State.CANCELED, PrinterStatus.State.IDLE))
+}
+
+/** A camera that the printer lists. Several addresses can lead to it, best first. */
+internal data class Camera(val streams: List<String>, val stills: List<String>, val flipX: Boolean = false,
+                           val flipY: Boolean = false, val turn: Int = 0) {
+    /** The address that worked last, so the others don’t cost time again. */
+    @Volatile var good: String? = null
+    val nextStills get() = stills.sortedByDescending { it == good }
+}
+
+/** What the Creator 5 AI plugin says about the running print. [score] is its strongest suspicion, from 0 to 1. */
+internal data class AiStatus(val printing: Boolean, val raised: Boolean, val doubt: Boolean, val score: Double?, val warnAt: Double,
+                             val pauses: Boolean, val error: String)
+
 /**
- * The only connection to the printer, OpenCreator through Moonraker. It reads status, uploads a checked file
- * without starting it, and starts exactly that file as a separate step. It sends no G-code, and it has no way
- * to heat, move, configure or delete anything.
+ * The only connection to the printer, OpenCreator through Moonraker. It reads status and camera, uploads a checked
+ * file without starting it, starts exactly that file as a separate step, and pauses, resumes or cancels a print that
+ * the user sees. It sends no G-code, and it has no way to heat, move, configure or delete anything.
  */
 internal class PrinterLink(address: String) {
     private val host: String
@@ -178,9 +198,76 @@ internal class PrinterLink(address: String) {
         requireSame(sent)
         requireIdle()
         val base = locate()
-        val body = JsonObject().apply { addProperty("filename", sent.name) }.toString().toByteArray()
+        command(base, START, JsonObject().apply { addProperty("filename", sent.name) }.toString(), "The printer refused to start.", UNCLEAR)
+    }
+
+    /**
+     * Pauses, resumes or cancels the print of [file]. Refuses when the printer meanwhile does something else, so an old
+     * screen can never stop another print. The answer comes when the printer’s macro has finished.
+     */
+    fun order(order: Order, file: String) {
+        fun now() = progress(query(locate(), listOf("webhooks", "print_stats", "idle_timeout")))
+        val before = now()
+        if (before.state !in order.from || before.file != file) throw PrinterProblem("The printer is doing something else now, so nothing was sent. Look at its status again.")
+        try {
+            command(locate(), order.path, "{}", "The printer refused.", "The printer did not confirm this. Look at the printer. Footsy did not send it twice.")
+        } catch (e: StartUnclear) {
+            // Slow macros can outlast the connection. What the printer reports counts.
+            if (runCatching { now() }.getOrNull()?.state !in order.done) throw e
+        }
+    }
+
+    /** The first camera that is switched on. Null when the printer lists none. */
+    fun camera(): Camera? = camera(result(locate(), CAMERAS)["webcams"].list().map { it.fields() }, host)
+
+    /** One picture from the camera. */
+    fun still(camera: Camera): ByteArray {
+        for (address in camera.nextStills) media(address) { link ->
+            if (link.contentType.orEmpty().startsWith("image/")) return link.inputStream.use { it.limited(PICTURE) }.also { camera.good = address }
+        }
+        throw PrinterProblem("The camera did not answer.")
+    }
+
+    /** Pictures as they come, until [frame] returns false. False when the camera has no stream that Footsy can read. */
+    fun stream(camera: Camera, frame: (ByteArray) -> Boolean): Boolean {
+        for (address in camera.streams) media(address) { link ->
+            if (!link.contentType.orEmpty().startsWith("multipart/")) return@media
+            val input = link.inputStream.buffered(1 shl 16)
+            while (true) {
+                val size = part(input)
+                if (size !in 1..PICTURE) return@media
+                val bytes = ByteArray(size)
+                var at = 0
+                while (at < size) { val n = input.read(bytes, at, size - at); if (n < 0) return true; at += n }
+                if (!frame(bytes)) return true
+            }
+        }
+        return false
+    }
+
+    /** Runs [read] on an answer from a camera address. An address that does not answer is passed over. */
+    private inline fun media(address: String, read: (HttpURLConnection) -> Unit) {
+        try {
+            val url = URL(address)
+            val link = open(locate(url.host), url.file, if (url.port < 0) 80 else url.port)
+            try { if (link.responseCode == 200) read(link) } finally { link.disconnect() }
+        } catch (_: IOException) { }
+    }
+
+    /** What the Creator 5 AI plugin on this printer says. Null when it is not there. Only ever reads its status. */
+    fun ai(): AiStatus? {
+        val link = open(locate(), "/api/status", AI_PORT)
+        return try {
+            if (link.responseCode != 200) null else ai(JsonParser.parseString(link.inputStream.use { it.limited() }.decodeToString()).fields())
+        } catch (_: IOException) { null } catch (_: com.google.gson.JsonParseException) { null } finally { link.disconnect() }
+    }
+    val aiPage get() = "http://$host:$AI_PORT/"
+
+    /** Sends one command. Only the connection is tried again. A lost answer is reported and never repeated. */
+    private fun command(base: InetAddress, path: String, text: String, refused: String, unclear: String) {
+        val body = text.toByteArray()
         // A body of fixed length keeps Android from silently repeating the request.
-        val link = try { connect(base, START) { post("application/json", body.size.toLong()); readTimeout = 60_000 } } catch (_: IOException) {
+        val link = try { connect(base, path) { post("application/json", body.size.toLong()); readTimeout = 60_000 } } catch (_: IOException) {
             throw PrinterProblem("The printer at $address did not answer.")
         }
         try {
@@ -191,10 +278,10 @@ internal class PrinterLink(address: String) {
             val code = link.responseCode
             if (code in 400..499) {
                 val why = runCatching { JsonParser.parseString(link.errorStream.use { it.limited() }.decodeToString()).asJsonObject["error"].fields()["message"].text() }.getOrNull()
-                throw PrinterProblem("The printer refused to start. " + why.orEmpty().filter { !it.isISOControl() }.take(200))
+                throw PrinterProblem("$refused " + why.orEmpty().filter { !it.isISOControl() }.take(200))
             }
-            if (code != 200) throw StartUnclear(UNCLEAR)
-        } catch (e: PrinterProblem) { throw e } catch (_: IOException) { throw StartUnclear(UNCLEAR) } finally { link.disconnect() }
+            if (code != 200) throw StartUnclear(unclear)
+        } catch (e: PrinterProblem) { throw e } catch (_: IOException) { throw StartUnclear(unclear) } finally { link.disconnect() }
     }
 
     private fun query(base: InetAddress, objects: List<String>) = result(base, QUERY + objects.joinToString("&", transform = ::encode))["status"].fields()
@@ -202,7 +289,7 @@ internal class PrinterLink(address: String) {
     private fun encode(text: String) = URLEncoder.encode(text, "UTF-8").replace("+", "%20")
 
     /** Plain HTTP is only acceptable on a private network or VPN, so refuse every public address. */
-    private fun locate(): InetAddress {
+    private fun locate(host: String = this.host): InetAddress {
         val found = try { InetAddress.getAllByName(host) } catch (_: IOException) {
             throw PrinterProblem("Couldn’t find $host. Check the address and that your phone is on the same network as the printer.")
         }
@@ -230,7 +317,7 @@ internal class PrinterLink(address: String) {
         }
     }
 
-    private fun open(base: InetAddress, path: String): HttpURLConnection {
+    private fun open(base: InetAddress, path: String, port: Int = this.port): HttpURLConnection {
         val name = base.hostAddress!!.let { if (base is Inet6Address) "[$it]" else it }
         return (URL("http://$name:$port$path").openConnection(java.net.Proxy.NO_PROXY) as HttpURLConnection).apply {
             requestMethod = "GET"
@@ -249,14 +336,14 @@ internal class PrinterLink(address: String) {
         setFixedLengthStreamingMode(size)
     }
 
-    private fun java.io.InputStream.limited(): ByteArray {
+    private fun java.io.InputStream.limited(most: Int = LIMIT): ByteArray {
         val out = java.io.ByteArrayOutputStream()
         val buffer = ByteArray(16384)
         while (true) {
             val n = read(buffer)
             if (n < 0) return out.toByteArray()
             out.write(buffer, 0, n)
-            if (out.size() > LIMIT) throw PrinterProblem("The answer from $address was too large to be a printer status.")
+            if (out.size() > most) throw PrinterProblem("The answer from $address was too large to be a printer status.")
         }
     }
 
@@ -292,7 +379,10 @@ internal class PrinterLink(address: String) {
         private const val FILES = "/server/files/gcodes/"
         private const val UPLOAD = "/server/files/upload"
         private const val START = "/printer/print/start"
+        private const val CAMERAS = "/server/webcams/list"
+        private const val AI_PORT = 7180
         private const val LIMIT = 1 shl 20
+        private const val PICTURE = 8 shl 20
         private const val TRIES = 3
         private val NAME = Regex("Footsy-[A-Za-z0-9-]{1,60}\\.gcode")
         private const val UNCLEAR = "The printer did not confirm the start, so the print may be running. Look at the printer. Footsy will not send the start again."
@@ -303,6 +393,47 @@ internal class PrinterLink(address: String) {
             return a.isLoopbackAddress || a.isSiteLocalAddress || a.isLinkLocalAddress ||
                 (b.size == 4 && at(0) == 100 && at(1) in 64..127) || // Carrier range that private VPNs use.
                 (b.size == 16 && at(0) and 0xFE == 0xFC)
+        }
+
+        /** Relative addresses belong to the printer’s web page. OpenCreator’s own camera server is the last resort. */
+        internal fun camera(list: List<JsonObject>, host: String): Camera? {
+            val found = list.firstOrNull { it["enabled"]?.takeIf { v -> v.isJsonPrimitive }?.asString != "false" } ?: return null
+            fun addresses(key: String, action: String): List<String> {
+                val raw = found[key].text().orEmpty().trim()
+                val own = when {
+                    raw.startsWith("/") && !raw.startsWith("//") -> "http://$host$raw"
+                    raw.startsWith("http://") -> raw.replace(Regex("^http://(localhost|127\\.0\\.0\\.1)(?=[:/]|$)"), "http://$host")
+                    else -> null
+                }
+                return listOfNotNull(own, "http://$host:8080/?action=$action").distinct()
+            }
+            return Camera(addresses("stream_url", "stream"), addresses("snapshot_url", "snapshot"), found["flip_horizontal"].flag(),
+                found["flip_vertical"].flag(), found["rotation"].number()?.toInt()?.takeIf { it in setOf(90, 180, 270) } ?: 0)
+        }
+
+        internal fun ai(o: JsonObject): AiStatus? {
+            if (!o.has("labels") || !o.has("printing")) return null
+            val labels = o["labels"].list().map { it.fields() }
+            return AiStatus(o["printing"].flag(), o["raised"].flag(), (o["hits"].number() ?: 0.0) > 0,
+                labels.filter { it["alert"].flag() }.ifEmpty { labels }.mapNotNull { it["score"].number() }.maxOrNull()?.coerceIn(0.0, 1.0),
+                o["warn_at"].number()?.coerceIn(0.0, 1.0) ?: .6, o["pause"].flag(), o["error"].text().orEmpty().filter { !it.isISOControl() }.take(200))
+        }
+
+        /** Reads the header of the next picture in a stream and returns its size, or -1. */
+        private fun part(input: java.io.InputStream): Int {
+            var size = -1
+            repeat(60) {
+                val line = StringBuilder()
+                while (true) {
+                    val c = input.read()
+                    if (c < 0 || line.length > 400) return -1
+                    if (c == 10) break
+                    if (c != 13) line.append(c.toChar())
+                }
+                if (line.isEmpty()) { if (size >= 0) return size }
+                else if (line.startsWith("Content-Length:", true)) size = line.substring(15).trim().toIntOrNull() ?: return -1
+            }
+            return -1
         }
 
         internal fun progress(status: JsonObject): PrinterStatus {

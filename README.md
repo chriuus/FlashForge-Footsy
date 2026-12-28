@@ -30,11 +30,13 @@ FlashForge Footsy is an independent Android app that aims to give Flashforge Cre
 
 **Slicing** needs an ARM64 phone and a local build with the Orca engine. Orca runs in a separate process with progress and cancel. Footsy then checks every line of the sliced file against the commands and limits it knows for this printer. **Send to printer** uploads the checked file and never starts it. **Start print** is a separate step. It checks that the printer is idle, that the file is unchanged and that every tool holds the right filament, then shows a picture and asks you to confirm that the bed is empty.
 
+**While it prints**, the home screen shows progress, the camera and buttons to pause, resume or cancel. Each one asks first and only acts on the print you see. With the [Creator 5 AI](https://github.com/FlashForge-C5-Modding-Group/c5-ai) plugin on the printer, Footsy also shows what its failure check says. The plugin itself sends the alerts to your phone, for example through ntfy.
+
 A build without the local profiles only opens and previews files. The app has one Android permission, network access, used only for a printer on your own network. See [conversion setup and limitations](docs/CONVERSION.md).
 
 ## Roadmap
 
-Next: the camera and failure alerts, MakerWorld inside the app, then pausing and canceling from the app.
+Next: strength settings (infill and walls), turning, scaling and copying models, MakerWorld inside the app, then skipping a failed part. See [how Footsy compares](docs/PROJECT.md#compared-with-flash-studio-and-bambu-handy).
 
 Footsy is moving to [OrcaStudio Android](https://github.com/BaIanced/OrcaStudio-Android) and its upstream OrcaSlicer engine. The [developer-only engine test](engine/README.md) sliced nine reviewed converted plates on Android, including painted models with mixed filaments and gradients. See [comparison results and limitations](docs/ENGINE.md#converted-3mf-experiments). The existing section and wall views are frozen experiments. The layer preview uses Orca's generated toolpaths.
 
