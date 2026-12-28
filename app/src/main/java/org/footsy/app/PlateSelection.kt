@@ -4,8 +4,10 @@ package org.footsy.app
 internal class PlateSelection(val number: Int?, plates: List<Plate>, layout: Layout, columns: Int) {
     val instances = sortedMapOf<Int,MutableList<Int>>()
     val resources = mutableMapOf<String,MutableSet<Int>>()
-    private val x = if (number == null) 0.0 else originX(number,columns,layout)
-    private val y = if (number == null) 0.0 else originY(number,columns,layout)
+    /** The plate in the file that [number] was taken from. */
+    val from = if (number == null) null else plates.single().from
+    private val x = if (from == null) 0.0 else originX(from,columns,layout)
+    private val y = if (from == null) 0.0 else originY(from,columns,layout)
     private val shifts = mutableMapOf<Pair<Int,Int>,Pair<Float,Float>>()
 
     init {

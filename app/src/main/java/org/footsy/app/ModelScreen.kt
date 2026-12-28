@@ -174,7 +174,7 @@ internal class ModelScreen(private val host: MainActivity, session: MainActivity
         }
         if (advanced || mode == Mode.ARRANGE || view.plate.warning() != null) tool(R.drawable.ic_move, "Arrange models", Mode.ARRANGE)
         if (advanced || mode == Mode.SECTION) tool(R.drawable.ic_section, "Look inside", Mode.SECTION)
-        dock.visibility = if (mode == Mode.VIEW && dock.childCount > 0) VISIBLE else GONE
+        dock.visibility = if (mode == Mode.VIEW && dock.childCount > 0 && (slicer != null || export?.choice != null || export?.stale?.isNotEmpty() == true)) VISIBLE else GONE
         panel.removeAllViews()
         detail = null
         when (mode) {
@@ -202,7 +202,9 @@ internal class ModelScreen(private val host: MainActivity, session: MainActivity
         val option = export?.selected
         panel.add(ui.text(title, 22, look.ink, 800).apply { maxLines = 2; ellipsize = android.text.TextUtils.TruncateAt.END; letterSpacing = -.01f; isAccessibilityHeading = true })
         if (project.plates.size > 1) panel.add(plates(), 10)
-        view.plate.warning()?.let { panel.add(ui.note(it, false), 12) }
+        view.plate.note?.let { panel.add(ui.note(it, true), 12) }
+        val refused = export != null && option?.choice == null
+        view.plate.warning()?.let { if (!refused) panel.add(ui.note(it, false), 12) }
         if (export == null || option == null) {
             panel.add(ui.text("This version of Footsy shows models but can’t prepare them for the printer.", 15, look.soft), 6)
             panel.add(row(project.physical.map { ui.dot(it.hex) }), 12)

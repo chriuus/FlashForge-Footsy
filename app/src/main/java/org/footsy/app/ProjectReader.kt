@@ -74,8 +74,8 @@ object ProjectReader {
         else try {
             project.mixes.forEach { it.recipe?.gradient?.weights() }
             val layout = Layout.read(text)
-            project.copy(layout = layout, plates = ModelArchive(zip, layout, project.rows.size,
-                MeshStorage(copy.parentFile)).load())
+            BedFit.fit(project.copy(layout = layout, plates = ModelArchive(zip, layout, project.rows.size,
+                MeshStorage(copy.parentFile)).load()), layout)
         } catch (e: PreviewLimit) {
             project.copy(previewError = true, previewIssue = e.message)
         } catch (_: Exception) {

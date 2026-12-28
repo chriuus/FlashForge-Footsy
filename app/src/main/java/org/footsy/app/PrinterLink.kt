@@ -37,6 +37,9 @@ internal open class PrinterProblem(message: String) : IOException(message)
 /** The start command went out, but no clear answer came back. The print may be running, so never send it again. */
 internal class StartUnclear(message: String) : PrinterProblem(message)
 
+/** The uploaded file is not on the printer any more, or is a different one. */
+internal class FileGone(message: String) : PrinterProblem(message)
+
 /** A file on the printer, as the printer described it right after the upload. */
 internal data class Sent(val name: String, val size: Long, val modified: Double)
 
@@ -121,10 +124,11 @@ internal class PrinterLink(address: String) {
             "--$mark\r\nContent-Disposition: form-data; name=\"file\"; filename=\"$name\"\r\n" +
             "Content-Type: application/octet-stream\r\n\r\n").toByteArray()
         val tail = "\r\n--$mark--\r\n".toByteArray()
-        val link = open(base, UPLOAD)
+        val link = connect(base, UPLOAD) {
+            post("multipart/form-data; boundary=$mark", head.size + size + tail.size)
+            readTimeout = 180_000 // The printer reads the whole file before it answers.
+        }
         val answer = try {
-            link.post("multipart/form-data; boundary=$mark", head.size + size + tail.size)
-            link.readTimeout = 180_000 // The printer reads the whole file before it answers.
             try {
                 link.outputStream.use { out ->
                     out.write(head)
@@ -164,24 +168,24 @@ internal class PrinterLink(address: String) {
     /** Refuses when the uploaded file is gone or is not the same any more. */
     fun requireSame(sent: Sent) {
         val now = result(locate(), METADATA + encode(sent.name), 404)
-            ?: throw PrinterProblem("The file is no longer on the printer. Send it again.")
+            ?: throw FileGone("The file is no longer on the printer. Send it again.")
         if (now["size"].number()?.toLong() != sent.size || kotlin.math.abs((now["modified"].number() ?: 0.0) - sent.modified) > 1)
-            throw PrinterProblem("The file on the printer has changed. Send it again.")
+            throw FileGone("The file on the printer has changed. Send it again.")
     }
 
-    /** Starts the uploaded file. Sent at most once: a lost answer is reported and never repeated. */
+    /** Starts the uploaded file. Only the connection is tried again, the command itself is sent at most once: a lost answer is reported and never repeated. */
     fun start(sent: Sent) {
         requireSame(sent)
         requireIdle()
         val base = locate()
         val body = JsonObject().apply { addProperty("filename", sent.name) }.toString().toByteArray()
-        val link = open(base, START)
+        // A body of fixed length keeps Android from silently repeating the request.
+        val link = try { connect(base, START) { post("application/json", body.size.toLong()); readTimeout = 60_000 } } catch (_: IOException) {
+            throw PrinterProblem("The printer at $address did not answer.")
+        }
         try {
-            // A body of fixed length keeps Android from silently repeating the request.
-            link.post("application/json", body.size.toLong())
-            link.readTimeout = 60_000
             val out = try { link.outputStream } catch (_: IOException) {
-                throw PrinterProblem("The printer at $address did not answer. Nothing was started.")
+                throw PrinterProblem("The printer at $address did not answer.")
             }
             out.use { it.write(body) }
             val code = link.responseCode
@@ -206,13 +210,33 @@ internal class PrinterLink(address: String) {
         return found.firstOrNull { it !is Inet6Address } ?: found.first()
     }
 
+    /**
+     * Opens the connection and tries again when the printer does not pick up, because a single lost packet is enough for
+     * that. A request only counts once its body or its whole head has arrived, and nothing of a body is written here.
+     */
+    private fun connect(base: InetAddress, path: String, prepare: HttpURLConnection.() -> Unit = {}): HttpURLConnection {
+        var left = TRIES
+        while (true) {
+            val link = open(base, path)
+            try {
+                link.prepare()
+                link.connect()
+                return link
+            } catch (e: IOException) {
+                link.disconnect()
+                if (--left == 0) throw e
+                Thread.sleep(300)
+            }
+        }
+    }
+
     private fun open(base: InetAddress, path: String): HttpURLConnection {
         val name = base.hostAddress!!.let { if (base is Inet6Address) "[$it]" else it }
         return (URL("http://$name:$port$path").openConnection(java.net.Proxy.NO_PROXY) as HttpURLConnection).apply {
             requestMethod = "GET"
             instanceFollowRedirects = false
             useCaches = false
-            connectTimeout = 4000
+            connectTimeout = 3000
             readTimeout = 6000
             setRequestProperty("Connection", "close")
         }
@@ -249,11 +273,10 @@ internal class PrinterLink(address: String) {
 
     /** Null when the printer answers with [missing]. */
     private fun result(base: InetAddress, path: String, missing: Int): JsonObject? {
-        val link = open(base, path)
+        fun silent() = PrinterProblem("The printer at $address did not answer. Check that it is on and that your phone is on the same network.")
+        val link = try { connect(base, path) } catch (_: IOException) { throw silent() }
         try {
-            val code = try { link.responseCode } catch (_: IOException) {
-                throw PrinterProblem("The printer at $address did not answer. Check that it is on and that your phone is on the same network.")
-            }
+            val code = try { link.responseCode } catch (_: IOException) { throw silent() }
             if (code == missing) return null
             return link.answer(200)["result"]?.takeIf { it.isJsonObject }?.asJsonObject
                 ?: throw PrinterProblem("Something answered at $address, but it was not OpenCreator.")
@@ -270,6 +293,7 @@ internal class PrinterLink(address: String) {
         private const val UPLOAD = "/server/files/upload"
         private const val START = "/printer/print/start"
         private const val LIMIT = 1 shl 20
+        private const val TRIES = 3
         private val NAME = Regex("Footsy-[A-Za-z0-9-]{1,60}\\.gcode")
         private const val UNCLEAR = "The printer did not confirm the start, so the print may be running. Look at the printer. Footsy will not send the start again."
 

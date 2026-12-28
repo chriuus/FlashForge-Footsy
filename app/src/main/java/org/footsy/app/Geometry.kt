@@ -159,10 +159,17 @@ class Placement(val parts: List<Mesh>, val initial: Bounds, val tower: Boolean =
         dx = if (initial.r-initial.l <= 256) (dx+x).coerceIn(-initial.l,256-initial.r) else dx
         dy = if (initial.t-initial.b <= 256) (dy+y).coerceIn(-initial.b,256-initial.t) else dy
     }
-    /** Not the way the file has it any more. */
-    val changed get() = dx != 0f || dy != 0f || on != printed
-    internal fun reset() { dx = 0f; dy = 0f; on = printed }
-    internal fun copy() = Placement(parts,initial,tower,source,printed).also { it.dx = dx; it.dy = dy; it.on = on }
+    /** Where it starts. Not zero when Footsy had to bring the layout onto the bed. */
+    private var homeX = 0f
+    private var homeY = 0f
+    internal fun settle() { homeX = dx; homeY = dy }
+    /** Not the way the file was opened any more. */
+    val changed get() = dx != homeX || dy != homeY || on != printed
+    internal fun reset() { dx = homeX; dy = homeY; on = printed }
+    internal fun copy() = Placement(parts,initial,tower,source,printed).also {
+        it.dx = homeX; it.dy = homeY; it.settle()
+        it.dx = dx; it.dy = dy; it.on = on
+    }
 }
 
 /** Every edit on one plate as plain values, for undo and to recognize an outdated slice. */
@@ -170,7 +177,9 @@ internal data class Arrangement(val models: List<Place>, val tower: Place?) {
     data class Place(val dx: Float, val dy: Float, val on: Boolean = true)
 }
 
-class Plate(val number: Int, val objects: List<Placement>, private val estimate: Placement?) {
+/** [from] is the plate in the file. Several plates can come from one when it did not fit, which [note] explains. */
+class Plate(val number: Int, val objects: List<Placement>, private val estimate: Placement?,
+            internal val from: Int = number, internal val note: String? = null) {
     /** A plate that prints with one tool has no tower. */
     internal var towered = true
     val tower get() = estimate?.takeIf { towered }
@@ -202,7 +211,7 @@ class Plate(val number: Int, val objects: List<Placement>, private val estimate:
         state.tower?.let { to -> estimate?.let { put(it,to) } }
     }
     /** A private copy for a background job, so later edits cannot change work in progress. */
-    internal fun frozen() = Plate(number,objects.map { it.copy() },estimate?.copy()).also { it.towered = towered; it.showTower = showTower }
+    internal fun frozen() = Plate(number,objects.map { it.copy() },estimate?.copy(),from,note).also { it.towered = towered; it.showTower = showTower }
 
     private val undone = ArrayDeque<Arrangement>()
     private val done = ArrayDeque<Arrangement>()

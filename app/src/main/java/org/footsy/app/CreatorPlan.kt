@@ -16,8 +16,13 @@ internal class ToolLimit(val colors: List<ColorRow>) : IllegalArgumentException(
 internal class TowerSpace(plate: Int) : IllegalArgumentException("No free space for the prime tower on plate $plate. " +
     "Thinner layers need a larger tower, so try thicker layers. Otherwise move a model or turn one off in the plate view.")
 
-/** Usually a layout for a larger printer. */
-internal class OffBed : IllegalArgumentException("Part of this plate is outside the Creator 5’s 256 mm bed. The file may be laid out for a larger printer.")
+/** [large] is a model that has no place on the bed the way it lies. */
+internal class OffBed(large: Placement?) : IllegalArgumentException(if (large == null)
+    "Something on this plate is outside your printer’s 256 mm bed. Move it in the plate view." else {
+    val size = large.initial.run { "%.0f × %.0f mm and %.0f mm tall".format(r-l, t-b, height) }
+    if (BedFit.fitsTurned(large)) "A part here is $size. It only fits your 256 mm bed when it is turned, and Footsy can’t turn parts yet. Turn it in Orca first."
+    else "Too large for your printer. A part here is $size. Your printer has room for 256 × 256 × 256 mm."
+})
 
 /** The user turned off every model that this copy would contain. */
 internal class NothingToPrint(plate: Int) : IllegalArgumentException("Everything on plate $plate is turned off.")

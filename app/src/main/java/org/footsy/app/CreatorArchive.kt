@@ -50,15 +50,18 @@ internal object CreatorArchive {
             val scoped = if (number == null) project else
                 project.copy(plates = listOf(project.plates.single { it.number == number }))
             require(scoped.plates.isNotEmpty())
-            if (!scoped.plates.all { p -> p.printing.all { it.bounds.onBed() } }) throw OffBed()
+            val outside = scoped.plates.flatMap { it.printing }.filter { !it.bounds.onBed() }
+            if (outside.isNotEmpty()) throw OffBed(outside.firstOrNull(BedFit::tooLarge))
             scoped.plates.firstOrNull { it.printing.isEmpty() }?.let { throw NothingToPrint(it.number) }
-            if (scoped.plates.size > 1) require(project.layout.width == 256f && project.layout.depth == 256f)
+            // The file only has the plates it came with, so additional ones can only be written one by one.
+            if (scoped.plates.size > 1) require(project.layout.width == 256f && project.layout.depth == 256f &&
+                scoped.plates.all { it.number == it.from })
             val columns = kotlin.math.ceil(kotlin.math.sqrt(maxOf(1,plateCount).toDouble())).toInt()
             val selection = PlateSelection(number,scoped.plates,project.layout,columns)
             val used = scoped.plates.flatMap { it.colors }.toMutableSet()
             used.addAll(global)
             for ((id, refs) in byObject) if (id in selection.instances) used.addAll(refs)
-            for ((id, refs) in byPlate) if (number == null || id == number) used.addAll(refs)
+            for ((id, refs) in byPlate) if (number == null || id == scoped.plates.single().from) used.addAll(refs)
             return CreatorPlan(scoped, used, choice, selection, filaments, extras)
         }
     }
@@ -94,7 +97,7 @@ internal object CreatorArchive {
                 if (q == "plate" || q == "object") refs = index.global
             }
         })
-        require(project.plates.map { it.number } == (1..index.plateCount).toList()) { "Missing plate membership" }
+        require(project.plates.map { it.from }.distinct() == (1..index.plateCount).toList()) { "Missing plate membership" }
         return index
     }
 
@@ -188,7 +191,7 @@ internal object CreatorArchive {
         private var instanceId: Int? = null
 
         private fun selected(s: PlateSelection, q: String, a: Attributes): Boolean = when {
-            meta && q == "plate" -> s.number == null || plate == s.number
+            meta && q == "plate" -> s.from == null || plate == s.from
             meta && q == "object" -> a.getValue("id").toInt() in s.instances
             meta && q == "assemble_item" -> {
                 val obj = a.getValue("object_id").toInt()

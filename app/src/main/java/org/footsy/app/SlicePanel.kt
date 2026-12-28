@@ -165,7 +165,11 @@ internal class SlicePanel(private val host: MainActivity, private val project: P
                 if (wrong.isEmpty()) confirm(address, done, sent, input, read, spools)
                 else problem("Not ready to print", PrinterProblem(wrong.joinToString("\n")))
                 refresh()
-            }.onFailure { problem("Not ready to print", it) }
+            }.onFailure {
+                // Offer to send it again when the printer no longer has the same file.
+                if (it is FileGone) { done.sent = null; SliceJobs.changed() }
+                problem("Not ready to print", it)
+            }
         }
     }
 
@@ -219,7 +223,9 @@ internal class SlicePanel(private val host: MainActivity, private val project: P
             result.onSuccess { done.begun = STARTED }.onFailure {
                 // Only a start that certainly did not happen may be tried again.
                 done.begun = if (it is PrinterProblem && it !is StartUnclear) null else it.message ?: "Look at the printer. The print may be running."
-                if (done.begun == null) problem("The print did not start", it)
+                if (it is FileGone) done.sent = null
+                if (done.begun == null) problem("The print did not start", PrinterProblem((it as PrinterProblem).message.orEmpty() +
+                    if (it is FileGone) "" else "\n\nNothing was started. You can tap Start print again."))
             }
             SliceJobs.changed()
         }
@@ -283,6 +289,7 @@ internal class SlicePanel(private val host: MainActivity, private val project: P
                 "${input.choice.blends.size} colors printed with ${input.choice.used.size} spools" +
                     input.choice.mixed.size.let { if (it > 0) ", $it of them mixed" else "" } + "." else null,
             if (r.toolCommands > 0) "${r.toolCommands} tool selections" + (r.firstRow?.let { ", the model starts with Tool $it" } ?: "") + "." else null,
+            if (r.nested) "Some parts sit very near or inside each other. Orca compared the printed paths of every layer and found no collision." else null,
             if (r.heatCommands == 0) "Only Tool 1 prints, so OpenCreator takes the heating from the file’s settings. Footsy checked those." else null,
             done.sent?.let { "On your printer as ${it.name}." },
             done.saved?.let { "Saved as Downloads/Footsy/$it." },

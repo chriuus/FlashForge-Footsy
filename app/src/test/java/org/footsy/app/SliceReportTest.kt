@@ -20,6 +20,19 @@ class SliceReportTest {
         assertTrue(r.collision)
     }
 
+    /** A part in the opening of another one. */
+    @Test fun trustsThePathCheckOverTheOutlines() {
+        val said = "Model is too close to others, and collisions may be caused.\\nPrime tower is too close to others, and collisions may be caused.\\n"
+        fun read(collision: Boolean) = SliceReport.parse(json().replace("\"collision\":true", "\"collision\":$collision").replace("\" Check this \"", "\"$said\""))
+        val fine = read(false)
+        assertEquals(listOf("Check this"), fine.warnings)
+        assertTrue(fine.nested && !fine.collision)
+        val bad = read(true)
+        assertEquals(3, bad.warnings.size)
+        assertTrue(bad.collision && !bad.nested)
+        assertFalse(SliceReport.parse(json()).nested)
+    }
+
     @Test fun rejectsEmptyOrBrokenResults() {
         assertThrows(IllegalArgumentException::class.java) { SliceReport.parse(json(layers = 0)) }
         assertThrows(IllegalArgumentException::class.java) { SliceReport.parse(json(seconds = "-1")) }

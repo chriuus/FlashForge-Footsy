@@ -22,6 +22,8 @@ FlashForge Footsy is an independent Android app that aims to give Flashforge Cre
 
 **The model screen** starts simple: the model, your spools, layer quality, supports, brim and one main button. **More options** adds colors, exact layer height, spool sets, the prime tower, a copy for desktop Orca and details about the file. The buttons on the model arrange the plate (select, drag, undo, leave models out) and look inside it.
 
+**Plates for larger printers** are moved onto your bed when you open them. If the parts don’t fit on one plate, Footsy spreads them over more plates. A part that is too large is named with its size.
+
 **Colors.** Files list their colors in any order, so Footsy reads the loaded spools from OpenCreator and puts each color on the tool that already has it. When a plate needs more than four colors, it mixes the others by alternating layers or combines them with a similar color, and shows the estimated result. A combined color is one filament, so it needs no tool change. Thinner layers blend mixes better. Each tool is sliced with Orca’s own profile for the brand and type set in OpenCreator, such as SUNLU PLA+. A type without a profile uses generic settings, and you can pick another.
 
 **Supports and brim** follow the file unless you choose otherwise. Orca generates both.

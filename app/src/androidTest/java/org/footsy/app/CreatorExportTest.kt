@@ -70,13 +70,62 @@ class CreatorExportTest : InstrumentationTestCase() {
                 export!!.options.map { option ->
                     val name = option.plate?.toString() ?: "all"
                     val choice = option.choice ?: return@map "$name: ${option.message}"
-                    runCatching { export.convert(context,project,choice,option.plate,context.cacheDir).file.delete() }
+                    runCatching {
+                        val made = export.convert(context,project,choice,option.plate,context.cacheDir).file
+                        try { sameModels(project.plates.filter { option.plate == null || it.number == option.plate },ProjectReader.inspectFile(made)) }
+                        finally { made.delete() }
+                    }
                         .fold({ "$name: ok" },{ "$name: REFUSED ${why(it)}" })
                 }.groupBy { it.substringAfter(": ") }.map { (k, v) -> v.joinToString(",") { it.substringBefore(": ") } + " " + k }.joinToString(" | ")
             }.getOrElse { "NOT OPENED ${why(it)}" }
             instrumentation.sendStatus(2,android.os.Bundle().apply {
                 putString("stream","\n${file.name} ${android.os.SystemClock.uptimeMillis() - began} ms: $said") })
         }
+    }
+
+    /** Every model that prints is in the copy, where the plate view shows it. */
+    private fun sameModels(shown: List<Plate>, copy: Project) {
+        fun corners(plates: List<Plate>) = plates.map { p -> p.printing.map { it.bounds.run { listOf(l,b,r,t,height) } }.sortedWith(compareBy({ it[0] },{ it[1] },{ it[4] })) }
+        val a = corners(shown); val b = corners(copy.plates)
+        check(copy.plates.all { it.note == null } && a.map { it.size } == b.map { it.size }) { "other models" }
+        a.flatten().flatten().zip(b.flatten().flatten()).forEach { (x,y) -> check(kotlin.math.abs(x-y) < .05f) { "moved $x $y" } }
+    }
+
+    /** Six large parts from a 350 mm bed need two plates here, and the second plate of the file keeps its number. */
+    fun testPlatesOfALargerPrinter() {
+        val context = instrumentation.targetContext
+        if (!CreatorExport.available(context)) return
+        val job = java.nio.file.Files.createTempDirectory(context.cacheDir.toPath(),"large-").toFile()
+        try {
+            val input = java.io.File(job,"source.3mf")
+            ZipOutputStream(input.outputStream()).use { zip ->
+                fun entry(name: String, text: String) { zip.putNextEntry(ZipEntry(name)); zip.write(text.toByteArray()); zip.closeEntry() }
+                entry("Metadata/project_settings.config","""{"filament_type":["PLA","PLA"],"filament_colour":["#FFFFFF","#FF0000"],
+                    "printable_area":["0x0","350x0","350x320","0x320"]}""")
+                fun obj(id: Int, w: Int) = """<object id="$id"><mesh><vertices><vertex x="0" y="0" z="0"/><vertex x="$w" y="0" z="0"/>
+                    <vertex x="$w" y="110" z="0"/><vertex x="0" y="110" z="5"/></vertices><triangles><triangle v1="0" v2="1" v3="2"/>
+                    <triangle v1="0" v2="2" v3="3"/></triangles></mesh></object>"""
+                fun item(id: Int, x: Int, y: Int) = "<item objectid=\"$id\" transform=\"1 0 0 0 1 0 0 0 1 $x $y 0\"/>"
+                entry("3D/3dmodel.model","<model><resources>" + obj(1,110) + obj(2,300) + "</resources><build>" +
+                    (0..5).joinToString("") { item(1,5+it%3*115,5+it/3*150) } + item(1,420+230,200) + item(2,420+10,10) + "</build></model>")
+                fun instance(id: Int, n: Int) = """<model_instance><metadata key="object_id" value="$id"/><metadata key="instance_id" value="$n"/></model_instance>"""
+                entry("Metadata/model_settings.config","""<config><object id="1"><metadata key="extruder" value="1"/></object>
+                    <object id="2"><metadata key="extruder" value="2"/></object>
+                    <plate><metadata key="plater_id" value="1"/>${(0..5).joinToString("") { instance(1,it) }}</plate>
+                    <plate><metadata key="plater_id" value="2"/>${instance(1,6)}${instance(2,0)}</plate></config>""")
+            }
+            val (project, export) = CreatorExport.inspect(context,android.net.Uri.fromFile(input))
+            assertEquals(listOf(1,2,3,4),project.plates.map { it.number })
+            assertEquals(listOf(1,2,1,2),project.plates.map { it.from })
+            assertEquals(6,project.plates[0].objects.size + project.plates[2].objects.size)
+            assertEquals(listOf(1,2,3,4),export!!.options.map { it.plate })
+            for (option in export.options.take(3)) {
+                val made = export.convert(context,project,option.choice!!,option.plate,context.cacheDir).file
+                try { sameModels(listOf(project.plates[option.plate!!-1]),ProjectReader.inspectFile(made)) } finally { made.delete() }
+            }
+            assertNull(export.options[3].choice)
+            assertTrue(export.options[3].message,export.options[3].message.startsWith("Too large for your printer. A part here is 300 × 110 mm"))
+        } finally { check(job.deleteRecursively()) }
     }
 
     /** Orca puts the name of the model in the file name. The copy must not depend on it or carry it along. */

@@ -132,10 +132,30 @@ class PrinterSendTest {
         assertEquals(2, posts.size)
     }
 
+    /** The printer misses the first attempt to connect. That is not a reason to give up, and nothing is sent twice. */
+    @Test fun triesAgainWhenThePrinterDoesNotPickUp() {
+        val local = InetAddress.getByName("127.0.0.1")
+        val port = ServerSocket(0, 5, local).use { it.localPort }
+        val link = PrinterLink("127.0.0.1:$port")
+        fun later(run: Fake.() -> Unit) {
+            val opened = java.util.concurrent.CompletableFuture<ServerSocket>()
+            thread(isDaemon = true) {
+                Thread.sleep(150)
+                val server = ServerSocket(port, 5, local)
+                opened.complete(server)
+                Fake(server).also(run).serve()
+            }
+            link.requireIdle()
+            opened.get().close()
+        }
+        later { }
+        problem("did not answer") { link.requireIdle() }
+    }
+
     @Test fun refusesToStartWhenAnythingChanged() = printer { link ->
         val (file, sha) = gcode(2000)
         val sent = link.upload(name, file, sha)
-        size = 2001; problem("has changed") { link.start(sent) }
+        size = 2001; assertTrue(problem("has changed") { link.start(sent) } is FileGone)
         size = 2000; modified = 2000.0; problem("has changed") { link.start(sent) }
         modified = 1000.5; size = -1; problem("no longer") { link.start(sent) }
         size = 2000; job = "printing"; problem("is printing") { link.start(sent) }
