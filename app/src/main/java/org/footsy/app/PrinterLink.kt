@@ -83,7 +83,8 @@ internal data class AiStatus(val printing: Boolean, val raised: Boolean, val dou
 /**
  * The only connection to the printer, OpenCreator through Moonraker. It reads status and camera, uploads a checked
  * file without starting it, starts exactly that file as a separate step, and pauses, resumes or cancels a print that
- * the user sees. It sends no G-code, and it has no way to heat, move, configure or delete anything.
+ * the user sees. The only G-code it can send leaves out one part of that print. It has no way to heat, move, configure
+ * or delete anything.
  */
 internal class PrinterLink(address: String) {
     private val host: String
@@ -232,6 +233,27 @@ internal class PrinterLink(address: String) {
             // Slow macros can outlast the connection. What the printer reports counts.
             if (runCatching { now() }.getOrNull()?.state !in order.done) throw e
         }
+    }
+
+    /** The parts of the running print. */
+    fun parts(): PrintParts = parts(query(locate(), listOf("webhooks", "print_stats", "exclude_object")))
+
+    /**
+     * Leaves out the rest of one part, with the command that Fluidd and the printer's own screen use. There is no way back.
+     * The answer comes when the printer gets to it, which can take a while when it waits for a temperature.
+     */
+    fun skip(name: String, record: PrintParts.Record) {
+        require(PrintParts.NAME.matches(name) && name in record.parts)
+        requireSame(record.sent)
+        parts().refusal(name, record)?.let { throw PrinterProblem("$it Nothing was sent.") }
+        val body = JsonObject().apply { addProperty("script", "EXCLUDE_OBJECT NAME=" + PrintParts.key(name)) }.toString()
+        val done = { PrintParts.key(name) in parts().skipped }
+        val unclear = "The printer did not confirm this yet. Look at the list of parts again in a moment."
+        try { command(locate(), SCRIPT, body, "The printer refused.", unclear) } catch (e: StartUnclear) {
+            if (!runCatching(done).getOrDefault(false)) throw e
+            return
+        }
+        if (!done()) throw PrinterProblem(unclear)
     }
 
     /** The first camera that is switched on. Null when the printer lists none. */
@@ -398,6 +420,7 @@ internal class PrinterLink(address: String) {
         private const val FILES = "/server/files/gcodes/"
         private const val UPLOAD = "/server/files/upload"
         private const val START = "/printer/print/start"
+        private const val SCRIPT = "/printer/gcode/script"
         private const val CAMERAS = "/server/webcams/list"
         private const val AI_PORT = 7180
         private const val LIMIT = 1 shl 20
@@ -480,6 +503,22 @@ internal class PrinterLink(address: String) {
                 listOf("extruder", "extruder1", "extruder2", "extruder3").mapNotNull(::heat), heat("heater_bed"),
                 ((if (ready) stats["message"] else hooks["state_message"]).text().orEmpty()).lineSequence().firstOrNull().orEmpty()
                     .filter { !it.isISOControl() }.take(200))
+        }
+
+        internal fun parts(status: JsonObject): PrintParts {
+            val now = progress(status)
+            val all = status["exclude_object"].fields()
+            fun point(e: JsonElement?) = e.list().map { it.number() }.let { p ->
+                if (p.size == 2 && p.all { it != null && it in -1000.0..1000.0 }) p[0]!!.toFloat() to p[1]!!.toFloat() else null }
+            val list = all["objects"].list().map { it.fields() }.mapNotNull { o ->
+                val name = o["name"].text()?.takeIf(PrintParts.NAME::matches) ?: return@mapNotNull null
+                val outline = o["polygon"].list().take(2000).mapNotNull(::point)
+                val center = point(o["center"]) ?: if (outline.isEmpty()) return@mapNotNull null
+                    else outline.map { it.first }.average().toFloat() to outline.map { it.second }.average().toFloat()
+                PrintParts.Part(PrintParts.key(name), center, outline)
+            }
+            return PrintParts(now.state, now.file, now.layer ?: 0, list,
+                all["excluded_objects"].list().mapNotNull { it.text() }.map(PrintParts::key).toSet(), all["current_object"].text()?.let(PrintParts::key))
         }
 
         /** Tool numbers come from the lane map, because that decides which spool T0 to T3 print with. */

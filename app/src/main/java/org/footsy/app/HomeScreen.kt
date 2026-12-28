@@ -159,6 +159,7 @@ internal class HomeScreen(private val host: MainActivity) : ScrollView(host) {
             addView(ui.button("Cancel", icon = R.drawable.ic_stop) { host.sheets.order(Order.CANCEL) },
                 LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = ui.dp(10) })
         }, 14)
+        if (order == null && host.sheets.skippable) add(ui.button("Skip a part", icon = R.drawable.ic_skip) { host.sheets.parts() }, 10)
     }
 
     /** Footsy's own files are named by time, which says nothing to a person. */

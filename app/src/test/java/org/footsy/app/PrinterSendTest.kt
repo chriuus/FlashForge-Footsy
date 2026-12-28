@@ -1,5 +1,6 @@
 package org.footsy.app
 
+import com.google.gson.JsonParser
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
@@ -33,6 +34,10 @@ class PrinterSendTest {
             job = when (path) { "pause" -> "paused"; "resume" -> "printing"; else -> "cancelled" }
             200 to """{"result":"ok"}"""
         }
+        var layer = "3"
+        var objects = listOf("FROG_ID_0_COPY_0", "FROG_ID_0_COPY_1", "LILY.STL_ID_1_COPY_0")
+        val gone = java.util.concurrent.CopyOnWriteArrayList<String>()
+        var script: (String) -> Pair<Int, String>? = { gone.add(it.removePrefix("EXCLUDE_OBJECT NAME=")); 200 to """{"result":"ok"}""" }
         var start: () -> Pair<Int, String>? = { 200 to """{"result":"ok"}""" }
         val posts get() = seen.filter { it.line.startsWith("POST") }
 
@@ -42,6 +47,11 @@ class PrinterSendTest {
             r.line.startsWith("POST /printer/print/") -> order(r.line.split(' ')[1].substringAfterLast('/'))
             r.line.startsWith("GET /server/files/metadata?filename=$name ") ->
                 if (size < 0) 404 to "{}" else 200 to """{"result":{"size":$size,"modified":$modified,"filename":"$name"}}"""
+            r.line.startsWith("POST /printer/gcode/script ") -> script(JsonParser.parseString(r.body.decodeToString()).asJsonObject["script"].asString)
+            r.line.startsWith("GET /printer/objects/query?webhooks&print_stats&exclude_object ") ->
+                200 to """{"result":{"status":{"webhooks":{"state":"$printer"},"print_stats":{"state":"$job","filename":"$file","info":{"current_layer":$layer,"total_layer":9}},
+                    "exclude_object":{"objects":[${objects.joinToString { "{\"name\":\"$it\",\"center\":[10,20.5],\"polygon\":[[0,0],[20,0],[20,41],[0,41]]}" }}],
+                    "excluded_objects":[${gone.joinToString { "\"$it\"" }}],"current_object":"FROG_ID_0_COPY_0"}}}}"""
             r.line.startsWith("GET /printer/objects/query?webhooks&print_stats&idle_timeout ") ->
                 200 to """{"result":{"status":{"webhooks":{"state":"$printer"},"print_stats":{"state":"$job","filename":"$file"},"idle_timeout":{"state":"$idle"}}}}"""
             else -> 500 to "{}"
@@ -217,6 +227,67 @@ class PrinterSendTest {
         order = { 400 to """{"error":{"message":"Printer is not printing"}}""" }
         assertFalse(problem("refused. Printer is not printing") { link.order(Order.CANCEL, file) } is StartUnclear)
         assertEquals(4, posts.size)
+    }
+
+    private val record = PrintParts.Record(Sent(name, 500, 1000.5), listOf("Frog_id_0_copy_0", "Frog_id_0_copy_1", "Lily.stl_id_1_copy_0"), setOf("Frog_id_0_copy_1"))
+    private fun Fake.running() { size = 500; job = "printing"; file = name }
+
+    @Test fun skipsOnePartWithOneCommand() = printer { link ->
+        running()
+        val parts = link.parts()
+        assertEquals(objects, parts.parts.map { it.name })
+        assertEquals(10f to 20.5f, parts.parts[0].center)
+        assertTrue(parts.parts[0].covers(5f, 40f) && !parts.parts[0].covers(21f, 40f))
+        assertEquals("FROG_ID_0_COPY_0", parts.now)
+        assertEquals(listOf("Frog (1)", "Frog (2)", "Lily"), record.titles)
+        assertEquals(listOf("Part (1)", "Part (2)", "My frog"), record.copy(parts = listOf("id_0_copy_0", "id_1_copy_0", "My_frog_id_12_copy_3")).titles)
+        link.skip("Lily.stl_id_1_copy_0", record)
+        assertEquals(listOf("""{"script":"EXCLUDE_OBJECT NAME=LILY.STL_ID_1_COPY_0"}"""), posts.map { it.body.decodeToString() })
+        assertEquals("POST /printer/gcode/script HTTP/1.1", posts.single().line)
+        assertEquals(setOf("LILY.STL_ID_1_COPY_0"), link.parts().skipped)
+        problem("already skipped") { link.skip("Lily.stl_id_1_copy_0", record) }
+        assertEquals(1, posts.size)
+    }
+
+    @Test fun skipsNothingThatCouldDisturbThePrint() = printer { link ->
+        running()
+        val part = "Frog_id_0_copy_0"
+        fun refused(why: String, name: String = part, record: PrintParts.Record = this@PrinterSendTest.record) { problem(why) { link.skip(name, record) } }
+        refused("changes tools", "Frog_id_0_copy_1")
+        job = "paused"; refused("Resume the print first")
+        job = "complete"; refused("not printing"); job = "standby"; refused("not printing"); job = "printing"
+        printer = "shutdown"; refused("not printing"); printer = "ready"
+        layer = "0"; refused("first layer"); layer = "null"; refused("first layer"); layer = "1"
+        file = "other.gcode"; refused("something else"); file = name
+        size = 501; refused("has changed"); size = -1; refused("no longer on the printer"); size = 500
+        val all = objects
+        objects = all.dropLast(1); refused("other parts"); objects = all + "MORE"; refused("other parts"); objects = emptyList(); refused("other parts"); objects = all
+        gone.addAll(all.drop(1)); refused("last part"); gone.clear()
+        for (name in listOf("Lily", "a b", "x\nG28", "")) assertThrows(IllegalArgumentException::class.java) { link.skip(name, record) }
+        assertThrows(IllegalArgumentException::class.java) { link.skip("x\nG28", record.copy(parts = listOf("x\nG28"))) }
+        assertTrue(posts.isEmpty())
+    }
+
+    @Test fun aSkipWithoutAnAnswerIsNotRepeated() = printer { link ->
+        running()
+        script = { null }
+        problem("did not confirm") { link.skip("Frog_id_0_copy_0", record) }
+        script = { 200 to """{"result":"ok"}""" }
+        problem("did not confirm") { link.skip("Frog_id_0_copy_0", record) }
+        script = { 400 to """{"error":{"message":"Unknown command"}}""" }
+        problem("refused. Unknown command") { link.skip("Frog_id_0_copy_0", record) }
+        assertEquals(3, posts.size)
+        // The answer was lost, but the printer did it.
+        script = { gone.add("FROG_ID_0_COPY_0"); null }
+        link.skip("Frog_id_0_copy_0", record)
+        assertEquals(4, posts.size)
+    }
+
+    @Test fun remembersWhatIsKnownAboutSentFiles() {
+        val other = record.copy(sent = Sent("b.gcode", 5_000_000_000, 1.25), fixed = emptySet())
+        assertEquals(listOf(record, other), PrintParts.read(PrintParts.write(listOf(record, other))))
+        assertEquals(20, PrintParts.read(PrintParts.write(List(30) { record })).size)
+        for (bad in listOf(null, "", "[]", "[1]", "{}", "[{\"name\":\"a\"}]")) assertEquals(emptyList<PrintParts.Record>(), PrintParts.read(bad))
     }
 
     @Test fun comparesTheLoadedSpools() {

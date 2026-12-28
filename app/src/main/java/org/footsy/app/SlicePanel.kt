@@ -143,7 +143,11 @@ internal class SlicePanel(private val host: MainActivity, private val project: P
             link.upload(name, done.gcode, done.check.sha) { percent -> main.post { if (done.sending != null) { done.sending = percent; SliceJobs.changed() } } }
         }) { result ->
             done.sending = null
-            result.onSuccess { done.sent = it }.onFailure {
+            result.onSuccess {
+                done.sent = it
+                // Known from the check of every line. Needed to leave out a part while it prints.
+                host.mine.remember(PrintParts.Record(it, done.check.parts, done.check.fixed))
+            }.onFailure {
                 if (it is StartUnclear) done.begun = it.message else problem("Couldn’t send the file", it)
             }
             SliceJobs.changed()

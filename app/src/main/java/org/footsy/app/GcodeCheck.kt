@@ -15,7 +15,9 @@ import kotlin.math.hypot
 internal class GcodeCheck private constructor(private val tools: Set<Int>, private val family: String,
                                       private val sublayers: Boolean) {
     /** [sha] identifies the exact bytes that were checked. Only those bytes may be sent. */
-    class Result(val problems: List<String>, val sha: String, val lines: Int, val height: Double, val fastest: Double) {
+    class Result(val problems: List<String>, val sha: String, val lines: Int, val height: Double, val fastest: Double,
+                 /** Every part that the file names, and those among them that must not be skipped during the print. */
+                 val parts: List<String> = emptyList(), val fixed: Set<String> = emptySet()) {
         val passed get() = problems.isEmpty()
     }
 
@@ -50,8 +52,12 @@ internal class GcodeCheck private constructor(private val tools: Set<Int>, priva
     private var layers = -1
     private var layer = 0
     private var complete = false
-    private val objects = mutableSetOf<String>()
+    private val objects = linkedSetOf<String>()
     private var inside: String? = null
+    /** The part that was printed last, until the nozzle is somewhere else. */
+    private var left: String? = null
+    /** Parts with a tool change during their turn or right behind it. */
+    private val fixed = mutableSetOf<String>()
     private enum class Part { HEAD, BODY, TAIL, SETTINGS, DONE }
     private var part = Part.HEAD
     private val settings = mutableMapOf<String, String>()
@@ -97,7 +103,7 @@ internal class GcodeCheck private constructor(private val tools: Set<Int>, priva
         while (true) { val n = input.read(rest); if (n < 0) break; sha.update(rest, 0, n) }
         finish()
         if (problems.isEmpty()) startup(head.toString("UTF-8"), String(tail, Charsets.UTF_8))
-        return Result(problems.toList(), sha.digest().joinToString("") { "%02x".format(it) }, line, highest, fastest / 60)
+        return Result(problems.toList(), sha.digest().joinToString("") { "%02x".format(it) }, line, highest, fastest / 60, objects.toList(), fixed)
     }
 
     private fun read(from: Int, to: Int) {
@@ -206,6 +212,7 @@ internal class GcodeCheck private constructor(private val tools: Set<Int>, priva
             }
         }
         if (seen and 7 != 0) fastest = maxOf(fastest, speed)
+        if (inside != left && (nx != x || ny != y)) left = null
         x = nx; y = ny; z = nz
         if (nz > highest) highest = nz
     }
@@ -264,6 +271,9 @@ internal class GcodeCheck private constructor(private val tools: Set<Int>, priva
                 tool = name[1] - '0'
                 if (tool !in tools) problem("T$tool is selected but this plate does not use it.")
                 selected.add(tool)
+                // For a skipped part Klipper leaves out all moves of its turn, also those of the printer's tool change.
+                inside?.let(fixed::add)
+                left?.let(fixed::add)
             }
             "SET_VELOCITY_LIMIT" -> if (single("ACCEL")?.toWhole() !in 1..30000) refuse()
             "SET_PRESSURE_ADVANCE" -> {
@@ -289,6 +299,7 @@ internal class GcodeCheck private constructor(private val tools: Set<Int>, priva
             }
             "EXCLUDE_OBJECT_END" -> {
                 if (inside == null || single("NAME") != inside) return refuse()
+                left = inside
                 inside = null
             }
             else -> refuse()

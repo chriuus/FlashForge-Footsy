@@ -47,9 +47,64 @@ internal class PrinterSheets(private val host: MainActivity) {
         }
     }
 
+    /** Whether the running print has parts that can be left out. */
+    val skippable get() = host.watch.status?.takeIf { it.state == PrinterStatus.State.PRINTING }
+        ?.let { mine.record(it.file) }?.let { it.parts.size > 1 } == true
+
+    /** Runs [work] with the printer behind a waiting message, then [done] on the screen. */
+    private fun <T> ask(message: String, work: (PrinterLink) -> T, done: (T) -> Unit) {
+        val address = mine.address ?: return
+        val wait = ui.wait(message)
+        kotlin.concurrent.thread(name = "printer-parts") {
+            val result = runCatching { work(PrinterLink(address)) }
+            host.runOnUiThread {
+                if (host.isDestroyed || host.isFinishing) return@runOnUiThread
+                wait.dismiss()
+                result.onSuccess(done).onFailure { ui.tell("That didn’t work", (it as? PrinterProblem)?.message ?: "The printer did not answer.") }
+            }
+        }
+    }
+
+    /** Every part of the running print. A part that failed can be left out, so the others can finish. */
+    fun parts() {
+        val record = host.watch.status?.let { mine.record(it.file) } ?: return
+        ask("Looking at the parts", { it.parts() }) { now ->
+            val titles = record.titles
+            val found = record.parts.map { name -> now.parts.firstOrNull { it.name == PrintParts.key(name) } }
+            if (now.file != record.sent.name || found.any { it == null }) {
+                ui.tell("Can’t skip parts of this print", "The printer reports other parts than this file has.")
+                return@ask
+            }
+            val fixed = record.fixed.map(PrintParts::key)
+            ui.sheet("Skip a part", "Tap the part that failed. The printer leaves it as it is and finishes the others.") { close ->
+                fun pick(i: Int) {
+                    close()
+                    val why = now.refusal(record.parts[i], record)
+                    if (why != null) {
+                        ui.tell("Part ${i + 1} can’t be skipped", why, "Back") { parts() }
+                        return
+                    }
+                    ui.list("Skip part ${i + 1}?", "${titles[i]} stays unfinished. You can’t undo this.", listOf(
+                        Ui.Item("Skip this part", icon = R.drawable.ic_skip) {
+                            ask("Telling the printer", { it.skip(record.parts[i], record) }) {
+                                ui.tell("Part ${i + 1} is skipped", "The printer goes on with the other parts. It may finish what it was just doing.") } },
+                        Ui.Item("Keep printing it", icon = R.drawable.ic_back) {}))
+                }
+                add(PartsView(ui, found.map { PartsView.Item(it!!, it.name in now.skipped, it.name == now.now) }, ::pick))
+                found.forEachIndexed { i, part -> add(ui.item(Ui.Item("${i + 1}.  ${titles[i]}", when (part!!.name) {
+                    in now.skipped -> "Skipped"
+                    in fixed -> "Can’t be skipped, the printer changes tools here"
+                    now.now -> "Being printed now"
+                    else -> null
+                }) { pick(i) }, {}), if (i == 0) 10 else 0) }
+            }
+        }
+    }
+
     /** The AI check has seen the same problem several times. */
     fun alarm() { ui.list("Your print may have failed", "The AI check on your printer sees a problem. Have a look before you decide.", listOfNotNull(
         Ui.Item("Look at the camera", icon = R.drawable.ic_camera) { host.showCamera() },
+        if (skippable) Ui.Item("Skip the part that failed", icon = R.drawable.ic_skip) { parts() } else null,
         if (host.watch.status?.state == PrinterStatus.State.PRINTING) Ui.Item("Pause the print", icon = R.drawable.ic_pause) { order(Order.PAUSE) } else null,
         Ui.Item("It looks fine", icon = R.drawable.ic_check) {})) }
 

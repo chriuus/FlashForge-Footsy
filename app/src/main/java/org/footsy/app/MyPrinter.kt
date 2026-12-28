@@ -15,6 +15,12 @@ internal class MyPrinter(context: Context) {
         get() = prefs.getBoolean("advanced", false)
         set(on) = prefs.edit().putBoolean("advanced", on).apply()
 
+    /** Files that Footsy sent to a printer, with what it knows about their parts. */
+    fun remember(record: PrintParts.Record) = prefs.edit().putString("sent",
+        PrintParts.write(listOf(record) + PrintParts.read(prefs.getString("sent", null)).filter { it.sent.name != record.sent.name })).apply()
+    /** Null for a file from somewhere else. */
+    fun record(file: String) = PrintParts.read(prefs.getString("sent", null)).firstOrNull { it.sent.name == file }
+
     /** Read from the printer or entered by hand. A spool without a color is loaded but unknown. */
     var spools: Map<Int, Spool>
         get() = runCatching {

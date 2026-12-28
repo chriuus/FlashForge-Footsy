@@ -90,6 +90,31 @@ M73 P100 R0
         assertEquals(result.sha, GcodeCheck.run(slow, setOf(0, 1), "PLA", false).also { assertTrue(it.passed) }.sha)
     }
 
+    @Test fun knowsWherePartsMeetToolChanges() {
+        val define = good.lines().first { it.startsWith("EXCLUDE_OBJECT_DEFINE") }
+        fun part(n: Int, inside: String = "") = "EXCLUDE_OBJECT_START NAME=P$n\nG1 X${100 + n} Y100 F6000\nG1 X110 Y11$n E.3\n${inside}EXCLUDE_OBJECT_END NAME=P$n\n"
+        fun fixed(body: String): Set<String> {
+            val text = good.replace(define, (1..3).joinToString("\n") { define.replace("Model_id_0_copy_0", "P$it") })
+                .replace(Regex("EXCLUDE_OBJECT_(START|END) NAME=Model_id_0_copy_0\n"), "")
+                .replace("G1 X100 Y100\nG1 Z.4\nG1 X120 Y100 E.7 F6000\n", "G1 X100 Y100\nG1 Z.4\nG1 X120 Y100 E.7 F6000\n$body")
+            val result = check(text)
+            assertEquals(emptyList<String>(), result.problems)
+            assertEquals(listOf("P1", "P2", "P3"), result.parts)
+            return result.fixed
+        }
+        val change = "T0\nM109 S220 T0\n"
+        assertEquals(emptySet<String>(), fixed(part(1) + part(2) + part(3)))
+        assertEquals(setOf("P2"), fixed(part(1) + part(2, change) + part(3)))
+        // Right behind a part the nozzle is not where the printer thinks, if that part was skipped.
+        assertEquals(setOf("P1"), fixed(part(1) + "G1 Z.8 F600\n" + change + part(2) + part(3)))
+        assertEquals(setOf("P1"), fixed(part(1) + "G1 X110 Y111 F600\n" + change + part(2)))
+        assertEquals(emptySet<String>(), fixed(part(1) + "G1 X50 F600\n" + change + part(2)))
+        assertEquals(setOf("P1", "P2"), fixed(part(1) + "EXCLUDE_OBJECT_START NAME=P2\n" + change + "G1 X101 Y101\nEXCLUDE_OBJECT_END NAME=P2\n"))
+        // The same part again is still the same part.
+        assertEquals(setOf("P1"), fixed(part(1) + part(1) + change))
+        assertEquals(setOf("Model_id_0_copy_0"), check(good).fixed)
+    }
+
     private fun refused(why: String, from: String, to: String) {
         assertTrue(from, good.contains(from))
         val result = check(good.replaceFirst(from, to))
