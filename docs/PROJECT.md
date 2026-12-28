@@ -65,7 +65,7 @@ Looked at on the owner’s phone on 2026-12-27: Flash Studio 1.22.0 (its printer
 | Feature | Flash Studio | Handy | Footsy |
 | --- | --- | --- | --- |
 | Pause, cancel, camera | Not seen, printer offline | Yes | Yes |
-| Infill and wall count | Yes, with speed and strength bars | Not on the pages seen | **Missing** |
+| Infill and wall count | Yes, with speed and strength bars | Not on the pages seen | Yes, also the pattern |
 | Rotate, scale, copy a model | Yes | Copies only | **Missing** (move only) |
 | Change a part’s color | Yes | In its 3D preview | By tool, not by part |
 | Skip a failed part while printing | Yes, set before the print | Yes | **Missing** |
@@ -79,7 +79,7 @@ Looked at on the owner’s phone on 2026-12-27: Flash Studio 1.22.0 (its printer
 | More than four colors | Not seen | Not seen | Yes |
 | Real layer preview, any 3MF, no account | Not seen | Not seen | Yes |
 
-Planned order: infill and walls; rotate, scale and copy; skip a part; speed and light; timelapse; MakerWorld built in. Skipping, speed, light and timelapse need commands that Footsy does not send today, so each one needs a review against OpenCreator’s documentation first.
+Planned order: rotate, scale and copy; skip a part; speed and light; timelapse; MakerWorld built in. Skipping, speed, light and timelapse need commands that Footsy does not send today, so each one needs a review against OpenCreator’s documentation first.
 
 ## The intended phone workflow
 

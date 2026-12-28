@@ -94,7 +94,7 @@ internal data class Piece(val mesh: Mesh?,val dx: Float,val dy: Float,val tower:
                           val off: Boolean = false,val marked: Bounds? = null)
 internal data class Frame(val parts: List<Piece>,val yaw: Float,val tilt: Float,val zoom: Float,val cut: Float,
                           val plane: Float? = null,val panX: Float = 0f,val panY: Float = 0f,
-                          val walls: Boolean = false)
+                          val walls: Boolean = false,val passes: Int? = null)
 
 /** [bare] leaves out the bed and keeps the background clear. */
 internal class BedRenderer(val project: Project, private val bare: Boolean = false, private val look: Look = Look(true)) : GLSurfaceView.Renderer {
@@ -110,6 +110,7 @@ internal class BedRenderer(val project: Project, private val bare: Boolean = fal
     private val sections = java.util.IdentityHashMap<Mesh,Lines>()
     private var lastPlane: Float? = null
     private var lastWalls = false
+    private var lastPasses: Int? = null
     private val lineStorage by lazy { ByteBuffer.allocateDirect(4*1024*1024).order(ByteOrder.nativeOrder()) }
     var reportSection: ((Int) -> Unit)? = null
     private val boxVertices = ByteBuffer.allocateDirect(36*8).order(ByteOrder.nativeOrder())
@@ -211,16 +212,17 @@ internal class BedRenderer(val project: Project, private val bare: Boolean = fal
     }
     private fun prepareSection(f: Frame, z: Float): Int {
         val meshes = f.parts.mapNotNull { it.mesh }
-        if (lastPlane != z || lastWalls != f.walls || meshes.size != sections.size || meshes.any { !sections.containsKey(it) }) {
+        if (lastPlane != z || lastWalls != f.walls || lastPasses != f.passes || meshes.size != sections.size || meshes.any { !sections.containsKey(it) }) {
             for (lines in sections.values) glDeleteBuffers(1,intArrayOf(lines.buffer),0)
             sections.clear()
             lastPlane = z
             lastWalls = f.walls
+            lastPasses = f.passes
             var total = 0
             for (mesh in meshes) {
                 val stats = IntArray(1)
                 val count = if (f.walls) {
-                    val insets = project.layout.walls?.insets(project.layout,z,mesh.bounds.height) ?: return -3
+                    val insets = project.layout.walls?.let { w -> f.passes?.let { w.copy(passes = it) } ?: w }?.insets(project.layout,z,mesh.bounds.height) ?: return -3
                     mesh.topology?.walls(z,insets,lineStorage,stats) ?: -1
                 } else Geometry.section(mesh.data,z,lineStorage)
                 if (count < 0 || total + count > 131072) {
@@ -339,6 +341,7 @@ class PlateView(context: Context, project: Project, private val change: (String)
     private var cut = 512f
     private var plane: Float? = null
     private var walls = false
+    private var passes: Int? = null
     private var panX = 0f
     private var panY = 0f
     fun onSectionResult(receive: (Int) -> Unit) {
@@ -347,7 +350,9 @@ class PlateView(context: Context, project: Project, private val change: (String)
             post { if (plane!=null && renderer.frame === requested) receive(count) }
         }
     }
-    fun sectionAt(z: Float, previewWalls: Boolean) {
+    /** [count] replaces the number of walls in the file. */
+    fun sectionAt(z: Float, previewWalls: Boolean, count: Int? = null) {
+        passes = count
         if (plane == null) {
             moving = false
             yaw = 0f; tilt = 0f; zoom = 1f; cut = 512f
@@ -476,7 +481,7 @@ class PlateView(context: Context, project: Project, private val change: (String)
             else if (plane != null && !obj.on) emptyList()
             else obj.parts.map { Piece(it,obj.dx,obj.dy,null,!obj.on,mark) }
         }
-        renderer.frame = Frame(pieces,yaw,tilt,zoom,cut,plane,panX,panY,walls)
+        renderer.frame = Frame(pieces,yaw,tilt,zoom,cut,plane,panX,panY,walls,passes)
         requestRender()
     }
     @SuppressLint("ClickableViewAccessibility")

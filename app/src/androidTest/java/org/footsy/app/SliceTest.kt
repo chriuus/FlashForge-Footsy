@@ -256,6 +256,68 @@ class SliceTest : InstrumentationTestCase() {
         }
     }
 
+    /** A 20 mm cube with its own infill and a small area that the author made solid. Orca has to print what was chosen. */
+    fun testInfillAndWallsReachOrca() {
+        if (!SliceEngine.available(context)) return
+        withUri({ out ->
+            ZipOutputStream(out).use { zip ->
+                fun entry(path: String, value: String) { zip.putNextEntry(ZipEntry(path)); zip.write(value.toByteArray()); zip.closeEntry() }
+                entry("Metadata/project_settings.config", """{"filament_type":["PLA"],"filament_colour":["#112231"],"layer_height":"0.2","sparse_infill_density":"15%"}""")
+                entry("3D/3dmodel.model", "<model><resources>" + cube(1, 100, 20, 20) + cube(2, 107, 6, 6) +
+                    "<object id=\"3\"><components><component objectid=\"1\"/><component objectid=\"2\" transform=\"1 0 0 0 1 0 0 0 1 0 7 7\"/></components></object>" +
+                    "</resources><build><item objectid=\"3\"/></build></model>")
+                entry("Metadata/model_settings.config", """<config><object id="3"><metadata key="extruder" value="1"/>
+                    <metadata key="sparse_infill_density" value="20%"/>
+                    <part id="1" subtype="normal_part"><metadata key="extruder" value="1"/></part>
+                    <part id="2" subtype="modifier_part"><metadata key="sparse_infill_density" value="100%"/></part></object><plate>
+                    <metadata key="plater_id" value="1"/><model_instance><metadata key="object_id" value="3"/><metadata key="instance_id" value="0"/>
+                    <metadata key="identify_id" value="11"/></model_instance></plate></config>""")
+            }
+        }) { project, export ->
+            assertEquals(listOf<Any?>(2, 15, true, false, false), listOf(export.fileWalls, export.fileInfill,
+                export.varies(Extras.INFILL), export.varies(Extras.WALL), export.vase))
+            class Made(val grams: Double, val walls: Int, val sparse: Double, val solid: Double)
+            /** Length of each kind of line in one layer, and how many walls start on the left side. */
+            fun made(extras: Extras, layer: Int = 25): Made {
+                instrumentation.runOnMainSync { export.extras = extras; begin(project, export, export.choice!!) }
+                val state = await()
+                assertTrue("$extras $state", state is SliceJobs.Done)
+                val report = (state as SliceJobs.Done).report
+                val paths = LayerPaths.open(state.paths!!)
+                val data = paths.records(layer)
+                val length = DoubleArray(256)
+                val sides = mutableSetOf<Int>()
+                for (at in (0 until paths.count(layer)).map { it * LayerPaths.RECORD }) {
+                    val (x0, y0, x1, y1) = (0..3).map { (data.getShort(at + it * 2).toInt() and 65535) / 256.0 }
+                    val role = data.get(at + 15).toInt() and 255
+                    length[role] += Math.hypot(x1 - x0, y1 - y0)
+                    if (role in 1..2 && Math.abs(x1 - x0) < .05 && Math.abs(y1 - y0) > 5 && x0 < 105) sides.add(Math.round(x0 * 10).toInt())
+                }
+                return Made(report.grams, sides.size, length[4], length[5])
+            }
+            val file = made(Extras())
+            assertEquals(2, file.walls)
+            // Layer 50 is inside the solid area, layer 25 is below it.
+            assertEquals(0.0, file.solid, 0.0)
+            for (n in listOf(3, 4, 6)) assertEquals(n, made(Extras(walls = n)).walls)
+            val light = made(Extras(infill = 10), 50)
+            val strong = made(Extras(infill = 50), 50)
+            // 40 % more of about 310 mm2 in lines 0.45 mm wide. Orca also joins their ends along the walls, at any amount.
+            assertEquals(275.0, strong.sparse - light.sparse, 30.0)
+            assertTrue("${light.solid} ${strong.solid}", light.solid > 40 && strong.solid > 40)
+            val solid = made(Extras(infill = 100))
+            val hollow = made(Extras(infill = 0))
+            assertEquals(0.0, solid.sparse, 0.0)
+            assertEquals(0.0, hollow.sparse, 0.0)
+            assertTrue("${hollow.grams} ${light.grams} ${strong.grams} ${solid.grams}",
+                hollow.grams < light.grams && light.grams < strong.grams && strong.grams < solid.grams)
+            // 8 cm3 of PLA weigh about 10 g.
+            assertEquals(9.9, solid.grams, .6)
+            for (pattern in Extras.Pattern.entries.drop(1)) for (n in listOf(15, 100))
+                assertEquals("$pattern $n", n == 100, made(Extras(infill = n, pattern = pattern, walls = 3)).let { assertEquals(3, it.walls); it.solid > 100 })
+        }
+    }
+
     /** Supports and a brim next to several tools and the prime tower. Every slice has to pass the safety check in [await]. */
     fun testBrimAndSupportsWithSeveralTools() {
         if (!SliceEngine.available(context)) return

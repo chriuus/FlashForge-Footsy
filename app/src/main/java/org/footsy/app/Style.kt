@@ -330,6 +330,15 @@ internal class Ui(val context: Context) {
         field.imeOptions = android.view.inputmethod.EditorInfo.IME_ACTION_DONE
         field.setOnEditorActionListener { _, _, event -> if (event == null || event.action == android.view.KeyEvent.ACTION_DOWN) submit(); true }
         addView(field, -1, -2)
+        // Ready to type. The keyboard only opens for a window that already has the focus.
+        field.viewTreeObserver.addOnWindowFocusChangeListener(object : android.view.ViewTreeObserver.OnWindowFocusChangeListener {
+            override fun onWindowFocusChanged(on: Boolean) {
+                if (!on) return
+                field.viewTreeObserver.removeOnWindowFocusChangeListener(this)
+                field.requestFocus()
+                field.post { context.getSystemService(android.view.inputmethod.InputMethodManager::class.java).showSoftInput(field, 0) }
+            }
+        })
         addView(button(action, Kind.MAIN) { submit() }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(14) })
     }
 

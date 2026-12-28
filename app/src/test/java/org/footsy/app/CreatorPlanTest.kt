@@ -65,6 +65,26 @@ class CreatorPlanTest {
         assertFalse(Extras().replaces("brim_type") || Extras().replaces("enable_support"))
     }
 
+    @Test fun strengthChoicesReplaceTheFile() {
+        val source = JsonParser.parseString("""{"wall_loops":"3","sparse_infill_density":"25%","sparse_infill_pattern":"crosshatch","fill_multiline":"2"}""").asJsonObject
+        fun made(extras: Extras) = CreatorPlan(Project(solids(1),false),setOf(1),extras = extras).configure(target,source,mutableSetOf()).let { c ->
+            listOf("wall_loops","sparse_infill_density","sparse_infill_pattern","fill_multiline").map { c[it].asString } }
+        assertEquals(listOf("3","25%","crosshatch","2"),made(Extras()))
+        assertEquals(listOf("5","25%","crosshatch","2"),made(Extras(walls = 5)))
+        assertEquals(listOf("3","40%","gyroid","1"),made(Extras(infill = 40, pattern = Extras.Pattern.GYROID)))
+        for (e in Extras.Pattern.entries.map { Extras(pattern = it) } + (0..100).map { Extras(infill = it) } + Extras.WALLS.map { Extras(walls = it) }) {
+            val plan = CreatorPlan(Project(solids(1),false),setOf(1))
+            for ((key, value) in e.settings) {
+                assertEquals(value,ProcessRules.value(key,value,plan))
+                // An area that the author made stronger inside a model stays as it is.
+                assertTrue(e.replaces(key) && !e.replaces(key,true))
+            }
+            assertFalse(e.replaces("brim_type") || e.replaces("top_shell_layers"))
+        }
+        assertFalse(Extras().replaces("wall_loops") || Extras().replaces("sparse_infill_density"))
+        assertTrue(runCatching { Extras(infill = 101) }.isFailure && runCatching { Extras(walls = 0) }.isFailure)
+    }
+
     @Test fun routeSwapMovesRowsWithPaintAndRecipe() {
         val plan = CreatorPlan(ramp(),setOf(6,3,5),routes(2 to 4,3 to 2,4 to 3,5 to 1))
         val raw = JsonParser.parseString("""{"support_filament":"4","machine_start_gcode":"SOURCE",

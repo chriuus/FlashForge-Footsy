@@ -41,9 +41,11 @@ internal object CreatorArchive {
     internal class Index(val project: Project, val source: JsonObject,
                          val global: MutableSet<Int> = mutableSetOf(),
                          val byObject: MutableMap<Int,MutableSet<Int>> = mutableMapOf(),
-                         val byPlate: MutableMap<Int,MutableSet<Int>> = mutableMapOf(), var plateCount: Int = 0) {
+                         val byPlate: MutableMap<Int,MutableSet<Int>> = mutableMapOf(), var plateCount: Int = 0,
+                         /** Strength settings that some models have for themselves. */
+                         val own: MutableSet<String> = mutableSetOf()) {
         /** The same file with an edited layout. */
-        fun on(edited: Project) = Index(edited,source,global,byObject,byPlate,plateCount)
+        fun on(edited: Project) = Index(edited,source,global,byObject,byPlate,plateCount,own)
 
         fun plan(number: Int?, choice: ToolChoice? = null, filaments: Map<Int, Filaments.Profile> = emptyMap(),
                  extras: Extras = Extras()): CreatorPlan {
@@ -87,14 +89,18 @@ internal object CreatorArchive {
         require(meta.size in 1..4194304)
         ModelArchive.parseCheckedXml(zip, meta, object : DefaultHandler() {
             var refs = index.global
+            var modifier = false
             override fun startElement(uri: String?, local: String?, q: String, a: Attributes) {
                 if (q == "plate") refs = index.byPlate.getOrPut(++index.plateCount) { mutableSetOf() }
                 if (q == "object") refs = index.byObject.getOrPut(a.getValue("id").toInt()) { mutableSetOf() }
+                if (q == "part") modifier = a.getValue("subtype").let { it != null && it != "normal_part" }
+                if (q == "metadata" && !modifier && a.getValue("key") in setOf(Extras.WALL, Extras.INFILL)) index.own.add(a.getValue("key"))
                 if (q == "metadata" && (a.getValue("key") == "extruder" ||
                         a.getValue("key") in ProcessRules.references)) use(a.getValue("value"), refs)
             }
             override fun endElement(uri: String?, local: String?, q: String) {
                 if (q == "plate" || q == "object") refs = index.global
+                if (q == "part") modifier = false
             }
         })
         require(project.plates.map { it.from }.distinct() == (1..index.plateCount).toList()) { "Missing plate membership" }
@@ -218,6 +224,7 @@ internal object CreatorArchive {
         }
         private var depth = 0
         private var plate = 0
+        private var modifier = false
         private fun attr(key: String, value: String) {
             // Only validated numbers, enum literals and generated values enter the writer.
             require(value.none { it == '"' || it == '<' || it == '&' || it.code < 32 })
@@ -252,6 +259,7 @@ internal object CreatorArchive {
                     val type = a.getValue("subtype") ?: "normal_part"
                     require(type in subtypes)
                     attr("subtype", type)
+                    modifier = type != "normal_part"
                 }
                 "assemble_item" -> {
                     for (k in listOf("object_id","volume_id")) if (a.getValue(k) != null) id(a,k)
@@ -336,7 +344,7 @@ internal object CreatorArchive {
                 "name" -> field(key,"Model")
                 "plater_name" -> field(key,"Plate $plate")
                 "locked" -> field(key,if (value == "true") "true" else "false")
-                in ProcessRules.keys -> if (!plan.extras.replaces(key)) {
+                in ProcessRules.keys -> if (!plan.extras.replaces(key, modifier)) {
                     val safe = ProcessRules.value(key,value,plan)
                     if (safe != null) field(key,safe) else notes.add("Target default for $key")
                 }
@@ -362,6 +370,7 @@ internal object CreatorArchive {
                 if (!keep) return
                 sink.write(text.toString())
             }
+            if (meta && q == "part") modifier = false
             if (q != "metadata") w.write("</$q>")
         }
     }

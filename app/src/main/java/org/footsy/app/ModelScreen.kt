@@ -219,7 +219,11 @@ internal class ModelScreen(private val host: MainActivity, session: MainActivity
         panel.add(quality(option, choice), 8)
         if (choice.mixed.isNotEmpty() && (choice.height ?: option.height) > .13)
             panel.add(ui.text("Mixed colors look smoother with thinner layers.", 14, look.soft), 8)
-        panel.add(ui.setting("Supports", export.extras.support.let { if (it == Extras.Support.FILE) (if (export.fileSupports) "On, as in the file" else "Off, as in the file") else it.title }) { supports() }, 14)
+        if (export.vase) panel.add(ui.text("The author made this in vase mode: one wall and no infill.", 14, look.soft), 14) else {
+            panel.add(ui.setting("Infill", export.extras.infill?.let(::percent) ?: asInFile(export.fileInfill?.let(::percent), Extras.INFILL)) { infill() }, 14)
+            panel.add(ui.setting("Walls", export.extras.walls?.toString() ?: asInFile(export.fileWalls?.toString(), Extras.WALL)) { walls() }, 6)
+        }
+        panel.add(ui.setting("Supports", export.extras.support.let { if (it == Extras.Support.FILE) (if (export.fileSupports) "On, as in the file" else "Off, as in the file") else it.title }) { supports() }, 6)
         panel.add(ui.setting("Brim", export.extras.brim.let { if (it == Extras.Brim.FILE) "${export.fileBrim.replaceFirstChar(Char::uppercase)}, as in the file" else it.title }) { brim() }, 6)
         if (mine.advanced) advanced(option, choice)
         panel.add(ui.button(if (mine.advanced) "Show fewer options" else "More options", Ui.Kind.PLAIN) {
@@ -340,6 +344,38 @@ internal class ModelScreen(private val host: MainActivity, session: MainActivity
         refresh()
         slicer?.refresh()
     }
+    private fun percent(n: Int) = when (n) { 0 -> "Hollow"; 100 -> "Solid"; else -> "$n%" }
+    private fun asInFile(value: String?, key: String) = when {
+        value == null -> "As in the file"
+        export!!.varies(key) -> "$value, some parts differ"
+        else -> "$value, as in the file"
+    }
+    /** What the choice "As in the file" means. */
+    private fun fromFile(value: String?, key: String) = value?.let { if (export!!.varies(key)) "$it, but some parts have their own" else it }
+
+    private val usualInfills = listOf(5 to "Display pieces", 10 to "Light", 15 to "Right for most prints", 20 to null,
+        30 to "Stronger", 50 to "For parts under load", 100 to "Heavy and slow")
+    private fun infill() = ui.list("Infill", "How much of the inside is filled. More is stronger, heavier and slower.", buildList {
+        val now = export!!.extras.infill
+        fun choose(n: Int?) = extras(export.extras.copy(infill = n))
+        add(Ui.Item("As in the file", fromFile(export.fileInfill?.let(::percent), Extras.INFILL), chosen = now == null) { choose(null) })
+        for ((n, detail) in usualInfills) add(Ui.Item(percent(n), detail, chosen = now == n) { choose(n) })
+        add(Ui.Item("Other amount", now?.takeIf { n -> usualInfills.none { it.first == n } }?.let(::percent), chosen = now != null && usualInfills.none { it.first == now }) {
+            ui.ask("Infill", "From 0 (hollow) to 100 percent (solid).", now?.toString().orEmpty(), "Percent", android.text.InputType.TYPE_CLASS_NUMBER, 3, "Use it") { text ->
+                val n = text.toIntOrNull()?.takeIf { it in 0..100 }
+                if (n != null) choose(n) else if (text.isNotBlank()) ui.tell("That doesn’t work", "Type a number from 0 to 100.")
+            }
+        })
+    })
+    private fun walls() = ui.list("Walls", "Lines around the outside. More walls often help strength more than extra infill.", buildList {
+        val now = export!!.extras.walls
+        fun choose(n: Int?) = extras(export.extras.copy(walls = n))
+        add(Ui.Item("As in the file", fromFile(export.fileWalls?.toString(), Extras.WALL), chosen = now == null) { choose(null) })
+        for ((n, detail) in listOf(2 to "Right for most prints", 3 to "Stronger", 4 to "For parts under load", 5 to null, 6 to "Very strong and slow"))
+            add(Ui.Item("$n walls", listOfNotNull("About %.1f mm thick".format(.42 + .45 * (n - 1)), detail).joinToString(". "), chosen = now == n) { choose(n) })
+    })
+    private fun pattern() = ui.list("Infill pattern", "The shape inside the model.", Extras.Pattern.entries.map {
+        Ui.Item(it.title, it.detail, chosen = it == export!!.extras.pattern) { extras(export.extras.copy(pattern = it)) } })
     private fun supports() = ui.list("Supports", "They hold up parts that would print in the air. You break them off afterwards.", Extras.Support.entries.map {
         Ui.Item(it.title, if (it == Extras.Support.FILE) (if (export!!.fileSupports) "On" else "Off") else it.detail, chosen = it == export!!.extras.support) {
             extras(export.extras.copy(support = it)) } })
@@ -361,6 +397,8 @@ internal class ModelScreen(private val host: MainActivity, session: MainActivity
         panel.add(ui.setting("Spool set", if (option.onPrinter && choice == option.suggested) "On your printer" else "Choose") { chooseSet() }, 12)
         panel.add(ui.setting("Spools on your printer", mine.spools.size.let { if (it == 0) "Not known" else "$it loaded" }) { printerSpools() }, 6)
         panel.add(ui.setting("Layer height", "%.2f mm".format(choice.height ?: option.height)) { chooseHeight() }, 6)
+        if (!export!!.vase && (export.extras.infill ?: export.fileInfill) !in setOf(0, 100))
+            panel.add(ui.setting("Infill pattern", export.extras.pattern.title) { pattern() }, 6)
         view.plate.tower?.let { panel.add(ui.setting("Prime tower", if (view.plate.showTower) "Shown on the plate" else "Hidden on the plate") {
             view.plate.showTower = !view.plate.showTower; view.redraw(); refresh() }, 6) }
         if (slicer != null) panel.add(ui.setting("Creator 5 project copy", "Save") { save() }, 6)
@@ -552,7 +590,7 @@ internal class ModelScreen(private val host: MainActivity, session: MainActivity
             height.text = "%.2f mm high".format(z)
             ui.enable(less, slider.progress > 0)
             ui.enable(more, slider.progress < slider.max)
-            view.sectionAt(z, walls)
+            view.sectionAt(z, walls, export?.takeIf { !it.vase }?.extras?.walls)
         }
         fun kinds() {
             kinds.removeAllViews()

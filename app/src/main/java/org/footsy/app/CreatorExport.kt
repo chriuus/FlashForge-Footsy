@@ -3,6 +3,7 @@ package org.footsy.app
 import android.content.Context
 import android.net.Uri
 import android.os.Build
+import com.google.gson.JsonObject
 import com.google.gson.JsonParser
 import java.io.File
 import java.security.DigestInputStream
@@ -12,11 +13,11 @@ import java.util.zip.ZipFile
 /** Retain the URI and a fingerprint only. Never trust a changed provider stream. */
 internal class CreatorExport private constructor(
     private val uri: Uri, private val digest: ByteArray, private val index: CreatorArchive.Index?, options: List<Option>,
-    val filaments: Filaments
+    val filaments: Filaments, private val usual: JsonObject = JsonObject()
 ) {
     var options = options
         private set
-    /** Brim and supports for every plate of this model. */
+    /** Strength, brim and supports for every plate of this model. */
     var extras = Extras()
     /** What the file itself asks for, to explain "As in the file". */
     val fileSupports get() = index?.source?.get("enable_support")?.takeIf { it.isJsonPrimitive }?.asString == "1"
@@ -25,6 +26,13 @@ internal class CreatorExport private constructor(
         "auto_brim" -> "automatic"
         else -> "on"
     }
+    private fun own(key: String) = (index?.source?.get(key) ?: usual[key])?.takeIf { it.isJsonPrimitive }?.asString
+    val fileWalls get() = own(Extras.WALL)?.toIntOrNull()
+    val fileInfill get() = own(Extras.INFILL)?.removeSuffix("%")?.toDoubleOrNull()?.let { kotlin.math.round(it).toInt() }
+    /** Some models in the file have their own value for this setting. */
+    fun varies(key: String) = index?.own?.contains(key) == true
+    /** One thin wall in a spiral. Orca then ignores walls and infill. */
+    val vase get() = own("spiral_mode") == "1"
     /** Plates where a model was turned on or off, so their colors have to be matched again. */
     val stale = sortedSetOf<Int>()
     /** Choices made by hand for a set of colors, so undo brings them back. */
@@ -124,7 +132,8 @@ internal class CreatorExport private constructor(
                     val p = ProjectReader.inspectFile(file)
                     val export = if (!available(context) || p.plates.isEmpty()) null else {
                         val index = runCatching { ZipFile(file).use { CreatorArchive.index(it,p) } }.getOrNull()
-                        CreatorExport(uri,sha.digest(),index,list(p) { option(index,p,it) },Filaments(target(context))).also { it.towers(p) }
+                        val target = target(context)
+                        CreatorExport(uri,sha.digest(),index,list(p) { option(index,p,it) },Filaments(target),target.getAsJsonObject("base")).also { it.towers(p) }
                     }
                     p to export
                 }
