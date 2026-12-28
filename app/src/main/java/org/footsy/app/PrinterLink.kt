@@ -83,8 +83,8 @@ internal data class AiStatus(val printing: Boolean, val raised: Boolean, val dou
 /**
  * The only connection to the printer, OpenCreator through Moonraker. It reads status and camera, uploads a checked
  * file without starting it, starts exactly that file as a separate step, and pauses, resumes or cancels a print that
- * the user sees. The only G-code it can send leaves out one part of that print. It has no way to heat, move, configure
- * or delete anything.
+ * the user sees. The only G-code it can send leaves out one part of that print, sets its speed or switches the light.
+ * It has no way to heat, move, configure or delete anything.
  */
 internal class PrinterLink(address: String) {
     private val host: String
@@ -115,7 +115,7 @@ internal class PrinterLink(address: String) {
 
     /** What the printer is doing right now. */
     fun status(): PrinterStatus = progress(query(locate(), listOf("webhooks", "print_stats", "display_status", "virtual_sdcard",
-        "heater_bed", "extruder", "extruder1", "extruder2", "extruder3")))
+        "heater_bed", "extruder", "extruder1", "extruder2", "extruder3", "gcode_move", LIGHT)))
 
     /** The time estimate and picture of a file that the printer is working on. */
     fun about(file: String): PrintFile {
@@ -216,6 +216,10 @@ internal class PrinterLink(address: String) {
         requireSame(sent)
         requireIdle()
         val base = locate()
+        // Klipper keeps a changed speed after a print. A new one starts as it was sliced.
+        if ((progress(query(base, listOf("gcode_move"))).speed ?: 100) != 100) try { script("M220 S100", "") } catch (_: PrinterProblem) {
+            throw PrinterProblem("The printer is still set to another speed and did not change it back to 100%. Nothing was started. Try again.")
+        }
         command(base, START, JsonObject().apply { addProperty("filename", sent.name) }.toString(), "The printer refused to start.", UNCLEAR)
     }
 
@@ -246,15 +250,47 @@ internal class PrinterLink(address: String) {
         require(PrintParts.NAME.matches(name) && name in record.parts)
         requireSame(record.sent)
         parts().refusal(name, record)?.let { throw PrinterProblem("$it Nothing was sent.") }
-        val body = JsonObject().apply { addProperty("script", "EXCLUDE_OBJECT NAME=" + PrintParts.key(name)) }.toString()
         val done = { PrintParts.key(name) in parts().skipped }
         val unclear = "The printer did not confirm this yet. Look at the list of parts again in a moment."
-        try { command(locate(), SCRIPT, body, "The printer refused.", unclear) } catch (e: StartUnclear) {
+        try { script("EXCLUDE_OBJECT NAME=" + PrintParts.key(name), unclear) } catch (e: StartUnclear) {
             if (!runCatching(done).getOrDefault(false)) throw e
             return
         }
         if (!done()) throw PrinterProblem(unclear)
     }
+
+    /**
+     * Sets the speed of the print of [file], as the printer's own screen does. Not while it is paused, because resuming
+     * brings the old speed back, and not before the first layer, because the start sequence should run as it was written.
+     */
+    fun speed(percent: Int, file: String) {
+        require(percent in SPEEDS)
+        fun now() = progress(query(locate(), listOf("webhooks", "print_stats", "gcode_move")))
+        val before = now()
+        fun no(why: String): Nothing = throw PrinterProblem("$why Nothing was sent.")
+        if (before.file != file) no("The printer is printing something else now.")
+        if (before.state == PrinterStatus.State.PAUSED) no("Resume the print first. The speed can only be changed while the printer is printing.")
+        if (before.state != PrinterStatus.State.PRINTING) no("The printer is not printing now.")
+        if (!before.under) no("The first layer has not started yet. Try again in a moment.")
+        if (before.speed == null) no("The printer does not report its speed.")
+        try { script("M220 S$percent", "The printer did not confirm the new speed. Look at it again in a moment. Footsy did not send it twice.") } catch (e: StartUnclear) {
+            if (runCatching { now() }.getOrNull()?.speed != percent) throw e
+        }
+    }
+
+    /** Switches the chamber light. Nothing else hangs on it, so this also works between prints. */
+    fun light(on: Boolean) {
+        fun now() = progress(query(locate(), listOf(LIGHT))).light
+        if (now() == null) throw PrinterProblem("The printer does not report a chamber light. Nothing was sent.")
+        // Without SYNC=0 Klipper would count this as a move and stay awake for it.
+        try { script("SET_LED LED=chamber_led WHITE=${if (on) 1 else 0} SYNC=0", "The printer did not confirm this yet. While it heats up or gets ready, it switches the light later.") } catch (e: StartUnclear) {
+            if (runCatching { now() }.getOrNull() != on) throw e
+        }
+    }
+
+    /** Sends one of the few lines of G-code in this class. */
+    private fun script(line: String, unclear: String) =
+        command(locate(), SCRIPT, JsonObject().apply { addProperty("script", line) }.toString(), "The printer refused.", unclear)
 
     /** The first camera that is switched on. Null when the printer lists none. */
     fun camera(): Camera? = camera(result(locate(), CAMERAS)["webcams"].list().map { it.fields() }, host)
@@ -421,6 +457,10 @@ internal class PrinterLink(address: String) {
         private const val UPLOAD = "/server/files/upload"
         private const val START = "/printer/print/start"
         private const val SCRIPT = "/printer/gcode/script"
+        /** The name in OpenCreator's configuration. */
+        private const val LIGHT = "led chamber_led"
+        /** Speeds to choose from, in percent. The upper end stays moderate: Klipper would accept anything. */
+        val SPEEDS = listOf(50, 75, 100, 110, 125)
         private const val CAMERAS = "/server/webcams/list"
         private const val AI_PORT = 7180
         private const val LIMIT = 1 shl 20
@@ -502,7 +542,9 @@ internal class PrinterLink(address: String) {
                 stats["print_duration"].number() ?: 0.0, info["current_layer"].number()?.toInt(), info["total_layer"].number()?.toInt()?.takeIf { it > 0 },
                 listOf("extruder", "extruder1", "extruder2", "extruder3").mapNotNull(::heat), heat("heater_bed"),
                 ((if (ready) stats["message"] else hooks["state_message"]).text().orEmpty()).lineSequence().firstOrNull().orEmpty()
-                    .filter { !it.isISOControl() }.take(200))
+                    .filter { !it.isISOControl() }.take(200),
+                status["gcode_move"].fields()["speed_factor"].number()?.takeIf { it in .01..100.0 }?.let { Math.round(it * 100).toInt() },
+                status[LIGHT].fields()["color_data"].list().firstOrNull().list().map { it.number() }.takeIf { it.size == 4 && null !in it }?.any { it!! > 0 })
         }
 
         internal fun parts(status: JsonObject): PrintParts {

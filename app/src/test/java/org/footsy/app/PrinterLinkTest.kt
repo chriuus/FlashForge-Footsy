@@ -64,7 +64,8 @@ class PrinterLinkTest {
 
     @Test fun followsAPrintWithStatusRequestsOnly() {
         val busy = """{"webhooks":{"state":"ready"},"print_stats":{"state":"printing","filename":"a b/frog.gcode","print_duration":60.5,"info":{"current_layer":3,"total_layer":90}},
-            "display_status":{"progress":0.25},"virtual_sdcard":{"progress":0.3},"heater_bed":{"temperature":59.7,"target":60},"extruder1":{"temperature":219.8,"target":220}}"""
+            "display_status":{"progress":0.25},"virtual_sdcard":{"progress":0.3},"heater_bed":{"temperature":59.7,"target":60},"extruder1":{"temperature":219.8,"target":220},
+            "gcode_move":{"speed_factor":1.1},"led chamber_led":{"color_data":[[0.0,0.0,0.0,0.4]]}}"""
         printer({ path -> 200 to when {
             path.startsWith("/printer/objects/query?webhooks&print_stats&") -> """{"result":{"status":$busy}}"""
             path == "/server/files/metadata?filename=a%20b%2Ffrog.gcode" -> """{"result":{"estimated_time":2000,"thumbnails":[
@@ -75,7 +76,7 @@ class PrinterLinkTest {
         } }) { link, seen ->
             val s = link.status()
             assertEquals(PrinterStatus(PrinterStatus.State.PRINTING, "a b/frog.gcode", .25, 60.5, 3, 90,
-                listOf(PrinterStatus.Heat(219.8, 220.0)), PrinterStatus.Heat(59.7, 60.0)), s)
+                listOf(PrinterStatus.Heat(219.8, 220.0)), PrinterStatus.Heat(59.7, 60.0), speed = 110, light = true), s)
             assertTrue(s.active)
             val file = link.about(s.file)
             assertEquals(2000.0, file.estimate!!, 0.0)

@@ -47,6 +47,21 @@ internal class PrinterSheets(private val host: MainActivity) {
         }
     }
 
+    /** How fast this print runs, in steps that the printer handles well. */
+    fun speed() {
+        val status = host.watch.status?.takeIf { it.state == PrinterStatus.State.PRINTING } ?: return
+        val now = status.speed ?: return
+        ui.list("Print speed", "It changes after the moves the printer has already planned, and only for this print. " +
+            "In a print with several tools the speed goes back to 100% at every tool change, because Orca writes that into the file.",
+            PrinterLink.SPEEDS.map { percent -> Ui.Item("$percent%", when (percent) {
+                50 -> "Half speed, for a difficult spot"
+                75 -> "Slower and quieter"
+                100 -> "As sliced"
+                110 -> "A little faster"
+                else -> "Faster. Details and layer bonding can suffer"
+            }, chosen = percent == now) { if (percent != now) host.watch.speed(percent, status.file) } })
+    }
+
     /** Whether the running print has parts that can be left out. */
     val skippable get() = host.watch.status?.takeIf { it.state == PrinterStatus.State.PRINTING }
         ?.let { mine.record(it.file) }?.let { it.parts.size > 1 } == true

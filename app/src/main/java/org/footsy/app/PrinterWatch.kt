@@ -9,10 +9,16 @@ import kotlin.concurrent.thread
 /** What the printer is doing. Every value comes from a status request. */
 internal data class PrinterStatus(val state: State, val file: String = "", val progress: Double = 0.0, val elapsed: Double = 0.0,
                                   val layer: Int? = null, val layers: Int? = null, val nozzles: List<Heat> = emptyList(),
-                                  val bed: Heat? = null, val message: String = "") {
+                                  val bed: Heat? = null, val message: String = "",
+                                  /** Percent of the sliced speed. */
+                                  val speed: Int? = null,
+                                  /** Whether the chamber light is on. Null when there is none. */
+                                  val light: Boolean? = null) {
     enum class State { IDLE, PRINTING, PAUSED, FINISHED, CANCELED, FAILED, NOT_READY }
     data class Heat(val now: Double, val target: Double)
     val active get() = state == State.PRINTING || state == State.PAUSED
+    /** The first layer has begun. A file from another slicer may not count its layers. */
+    val under get() = layer?.let { it >= 1 } ?: (elapsed > 0)
 }
 
 /** What the printer knows about a file: Orca's time estimate and the picture inside it. */
@@ -36,11 +42,13 @@ internal class PrinterWatch(private val mine: MyPrinter, private val changed: ()
         private set
     /** What the printer was just told and has not confirmed yet. */
     val order get() = pending
+    /** The speed or the light is being changed. */
+    val changing get() = busy
     private var aiAfter = 0L
     private var missed = 0
-    /** Seconds left, estimated from the progress. */
+    /** Seconds left, estimated from the progress and the speed it runs at now. */
     val left: Double? get() = status?.takeIf { it.active }?.let { s ->
-        file?.takeIf { it.name == s.file }?.estimate?.let { (it * (1 - s.progress)).coerceAtLeast(0.0) } }
+        file?.takeIf { it.name == s.file }?.estimate?.let { (it * (1 - s.progress) * 100 / (s.speed ?: 100).coerceAtLeast(1)).coerceAtLeast(0.0) } }
     private var file: PrintFile? = null
     private var asked = ""
     private var spoolsDone = false
@@ -73,15 +81,27 @@ internal class PrinterWatch(private val mine: MyPrinter, private val changed: ()
 
     /** Sends one order for the print that is shown. */
     fun tell(what: Order, file: String) {
-        val address = mine.address
-        if (pending != null || address == null) return
+        if (pending != null || busy || mine.address == null) return
         pending = what
+        send { it.order(what, file) }
+    }
+    fun speed(percent: Int, file: String) = change { it.speed(percent, file) }
+    fun light(on: Boolean) = change { it.light(on) }
+    private fun change(work: (PrinterLink) -> Unit) {
+        if (pending != null || busy || mine.address == null) return
+        busy = true
+        send(work)
+    }
+
+    private fun send(work: (PrinterLink) -> Unit) {
+        val address = mine.address ?: return
         changed()
         thread(name = "printer-order") {
-            val result = runCatching { PrinterLink(address).order(what, file) }
+            val result = runCatching { work(PrinterLink(address)) }
             // Not the handler of this screen, which may be gone or paused when the printer answers.
             Handler(Looper.getMainLooper()).post {
                 pending = null
+                busy = false
                 trouble = result.exceptionOrNull()?.let { (it as? PrinterProblem)?.message ?: "The printer did not answer." }
                 current?.let { it.stop(); it.start(); it.changed() }
             }
@@ -140,6 +160,7 @@ internal class PrinterWatch(private val mine: MyPrinter, private val changed: ()
     private companion object {
         var current: PrinterWatch? = null
         var pending: Order? = null
+        var busy = false
         var trouble: String? = null
         var warned: String? = null
     }

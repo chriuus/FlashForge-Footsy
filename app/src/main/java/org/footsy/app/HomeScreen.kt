@@ -67,7 +67,7 @@ internal class HomeScreen(private val host: MainActivity) : ScrollView(host) {
         val mine = host.mine
         val watch = host.watch
         val status = watch.status
-        val key = listOf(mine.address, status, watch.problem, mine.spools, watch.left?.let(::duration), watch.picture, watch.ai, watch.order)
+        val key = listOf(mine.address, status, watch.problem, mine.spools, watch.left?.let(::duration), watch.picture, watch.ai, watch.order, watch.changing)
         if (key == shown) return
         shown = key
         printer.removeAllViews()
@@ -91,6 +91,10 @@ internal class HomeScreen(private val host: MainActivity) : ScrollView(host) {
         printer.add(ui.row().apply {
             fill(ui.title("My printer"))
             addView(ui.text(word, 15, ink, 700))
+            status?.light?.let { on ->
+                addView(ui.round(R.drawable.ic_light, if (on) "Turn the printer’s light off" else "Turn the printer’s light on", under = look.well) { watch.light(!on) }
+                    .apply { isSelected = on; imageTintList = android.content.res.ColorStateList.valueOf(if (on) look.warn else look.soft); ui.enable(this, !watch.changing && watch.order == null) }, LinearLayout.LayoutParams(ui.dp(44), ui.dp(44)).apply { marginStart = ui.dp(12) })
+            }
         })
         if (status?.active == true) printer.add(progress(status), 14)
         else {
@@ -159,7 +163,14 @@ internal class HomeScreen(private val host: MainActivity) : ScrollView(host) {
             addView(ui.button("Cancel", icon = R.drawable.ic_stop) { host.sheets.order(Order.CANCEL) },
                 LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = ui.dp(10) })
         }, 14)
-        if (order == null && host.sheets.skippable) add(ui.button("Skip a part", icon = R.drawable.ic_skip) { host.sheets.parts() }, 10)
+        if (order == null) {
+            val more = listOfNotNull(
+                s.speed?.takeIf { s.state == State.PRINTING }?.let { ui.button("Speed $it%", icon = R.drawable.ic_speed) { host.sheets.speed() }.apply { ui.enable(this, !host.watch.changing) } },
+                if (host.sheets.skippable) ui.button("Skip a part", icon = R.drawable.ic_skip) { host.sheets.parts() } else null)
+            if (more.isNotEmpty()) add(LinearLayout(host).apply {
+                more.forEachIndexed { i, button -> addView(button, LinearLayout.LayoutParams(0, -2, 1f).apply { if (i > 0) marginStart = ui.dp(10) }) }
+            }, 10)
+        }
     }
 
     /** Footsy's own files are named by time, which says nothing to a person. */

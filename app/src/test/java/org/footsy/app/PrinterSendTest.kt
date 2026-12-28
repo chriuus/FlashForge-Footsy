@@ -35,9 +35,14 @@ class PrinterSendTest {
             200 to """{"result":"ok"}"""
         }
         var layer = "3"
+        var elapsed = "0.0"
         var objects = listOf("FROG_ID_0_COPY_0", "FROG_ID_0_COPY_1", "LILY.STL_ID_1_COPY_0")
         val gone = java.util.concurrent.CopyOnWriteArrayList<String>()
-        var script: (String) -> Pair<Int, String>? = { gone.add(it.removePrefix("EXCLUDE_OBJECT NAME=")); 200 to """{"result":"ok"}""" }
+        var speed = "1.0"; var light: String? = "[[0.0,0.0,0.0,1.0]]"
+        var script: (String) -> Pair<Int, String>? = {
+            if (it.startsWith("M220 S")) speed = "${it.substring(6).toInt() / 100.0}"
+            else if (it.startsWith("SET_LED LED=chamber_led WHITE=")) light = "[[0.0,0.0,0.0,${it.substring(30, 31)}.0]]"
+            else gone.add(it.removePrefix("EXCLUDE_OBJECT NAME=")); 200 to """{"result":"ok"}""" }
         var start: () -> Pair<Int, String>? = { 200 to """{"result":"ok"}""" }
         val posts get() = seen.filter { it.line.startsWith("POST") }
 
@@ -54,6 +59,11 @@ class PrinterSendTest {
                     "excluded_objects":[${gone.joinToString { "\"$it\"" }}],"current_object":"FROG_ID_0_COPY_0"}}}}"""
             r.line.startsWith("GET /printer/objects/query?webhooks&print_stats&idle_timeout ") ->
                 200 to """{"result":{"status":{"webhooks":{"state":"$printer"},"print_stats":{"state":"$job","filename":"$file"},"idle_timeout":{"state":"$idle"}}}}"""
+            r.line.startsWith("GET /printer/objects/query?gcode_move ") -> 200 to """{"result":{"status":{"gcode_move":{"speed_factor":$speed}}}}"""
+            r.line.startsWith("GET /printer/objects/query?webhooks&print_stats&gcode_move ") ->
+                200 to """{"result":{"status":{"webhooks":{"state":"$printer"},"print_stats":{"state":"$job","filename":"$file","print_duration":$elapsed,"info":{"current_layer":$layer}},"gcode_move":{"speed_factor":$speed}}}}"""
+            r.line.startsWith("GET /printer/objects/query?led%20chamber_led ") ->
+                200 to """{"result":{"status":{"led chamber_led":${light?.let { "{\"color_data\":$it}" } ?: "{}"}}}}"""
             else -> 500 to "{}"
         }
 
@@ -231,6 +241,47 @@ class PrinterSendTest {
 
     private val record = PrintParts.Record(Sent(name, 500, 1000.5), listOf("Frog_id_0_copy_0", "Frog_id_0_copy_1", "Lily.stl_id_1_copy_0"), setOf("Frog_id_0_copy_1"))
     private fun Fake.running() { size = 500; job = "printing"; file = name }
+
+    private val Fake.scripts get() = posts.map { JsonParser.parseString(it.body.decodeToString()).asJsonObject["script"].asString }
+
+    @Test fun changesTheSpeedOfTheShownPrintOnly() = printer { link ->
+        running()
+        for (percent in PrinterLink.SPEEDS) { link.speed(percent, name); assertEquals(percent / 100.0, speed.toDouble(), 1e-9) }
+        assertEquals(PrinterLink.SPEEDS.map { "M220 S$it" }, scripts)
+        layer = "null"; elapsed = "12.5"; link.speed(100, name)
+        val before = posts.size
+        fun refused(part: String) { assertTrue(problem(part) { link.speed(75, name) }.message!!.endsWith("Nothing was sent.")) }
+        elapsed = "0.0"; refused("first layer"); layer = "0"; elapsed = "9.0"; refused("first layer"); layer = "3"
+        job = "paused"; refused("Resume the print first"); job = "complete"; refused("not printing"); job = "printing"
+        printer = "shutdown"; refused("not printing"); printer = "ready"
+        file = "other.gcode"; refused("something else"); file = name
+        speed = "null"; refused("does not report"); speed = "1.0"
+        for (bad in listOf(0, -50, 1, 130, 200, 1000)) assertThrows(IllegalArgumentException::class.java) { link.speed(bad, name) }
+        assertEquals(before, posts.size)
+        script = { null }; problem("did not confirm") { link.speed(75, name) }
+        script = { speed = "0.75"; null }; link.speed(75, name)
+        assertEquals(before + 2, posts.size)
+    }
+
+    @Test fun switchesTheLight() = printer { link ->
+        link.light(false); assertEquals("[[0.0,0.0,0.0,0.0]]", light)
+        running(); link.light(true)
+        assertEquals(listOf(0, 1).map { "SET_LED LED=chamber_led WHITE=$it SYNC=0" }, scripts)
+        script = { null }; problem("later") { link.light(false) }
+        light = null; problem("does not report a chamber light") { link.light(true) }
+        assertEquals(3, posts.size)
+    }
+
+    @Test fun aNewPrintStartsAtTheSlicedSpeed() = printer { link ->
+        size = 2000; speed = "1.25"
+        val sent = Sent(name, 2000, 1000.5)
+        link.start(sent)
+        assertEquals(listOf("/printer/gcode/script", "/printer/print/start"), posts.map { it.line.split(' ')[1] })
+        assertEquals("1.0", speed)
+        speed = "0.5"; script = { null }
+        assertFalse(problem("Nothing was started") { link.start(sent) } is StartUnclear)
+        assertEquals(1, posts.count { it.line.contains("/print/start") })
+    }
 
     @Test fun skipsOnePartWithOneCommand() = printer { link ->
         running()

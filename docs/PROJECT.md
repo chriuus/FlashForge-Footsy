@@ -54,6 +54,7 @@ Evidence on 2026-12-27: the checker accepted 24 earlier OpenCreator slices from 
 | Watching a print | Status, progress, time left, temperatures, spools and the camera while the app is open. The home screen and the full screen show the live stream, which stops when the app is left. The owner asked for pause and play, and for the video to pause by itself after about four minutes, like Handy and Flash Studio. A picture every three seconds, meant to spare the printer, looked broken to the owner next to Fluidd. |
 | Pause, resume, cancel | Through Moonraker’s own print endpoints, so OpenCreator’s macros do the work. Footsy asks first, checks that the same file is still printing, and sends an order once. If the answer is lost, it reads the status instead of repeating. Tested with a pretend printer only. |
 | Skip a part | Klipper’s `EXCLUDE_OBJECT`, the command Fluidd uses. In Orca’s files for several tools, most tool changes happen inside a part’s turn (150 of 152 in one sample), where Klipper would drop the moves of the tool change too. OpenCreator documents nothing about that, so those parts can’t be skipped. Open: ask the OpenCreator team how a tool change behaves there. If it is unsafe, moving the labels around the tool change would make every part skippable. On 2026-12-28 the owner skipped a block of a five-block, one-color plate on a real Creator 5 and reported that it worked. |
+| Speed and light | OpenCreator’s touchscreen sends `M220` for the speed and `SET_LED` for `chamber_led`, and Footsy sends the same. The speed has five steps from 50 to 125%. Orca writes `M220 S100` before every tool change (151 times in one sample) and has no way to bring the old speed back on Klipper, so in such prints a changed speed lasts only until the next change. Open: leaving those lines out of the sliced file would keep the speed, but the prime tower and the filament moves of a tool change would then follow it too. Tested with a pretend printer only. |
 | Very detailed models | A plate with more triangles than the phone can show is simplified for the screen only. Orca gets every triangle. A 5.6 million triangle card that was refused before now opens. On the owner’s phone (Galaxy S25 Ultra, 2026-12-28) a made-up card of that size opened in under 10 seconds and sliced in just under 5 minutes, with about 1.1 GB of memory at the peak. |
 | Plate editing | Standard Orca editing on the phone: select several objects and drag them together, turn, resize and copy them, undo and redo, and turn printing on or off per object. Edits reach the converted file and mark an earlier slice as out of date. Implemented. Models that are off are left out of the copy, including their colors. Turning is around the upright axis only: laying a model on another side, mirroring, stretching one direction and arranging on demand are not built. The warning compares the real outlines from above. |
 | Failure detection | Footsy reads the status of the Creator 5 AI plugin (port 7180) during a print and warns once when it raises an alarm. It never changes the plugin’s settings, including photo sharing. Alerts with the app closed stay with the plugin and ntfy. |
@@ -73,7 +74,7 @@ Looked at on the owner’s phone on 2026-12-27: Flash Studio 1.22.0 (its printer
 | Skip a failed part while printing | Yes, set before the print | Yes | Yes, except parts with a tool change inside |
 | Timelapse | Yes | Yes, with a library | **Missing** |
 | Models built in | Own library | MakerWorld | Yes, downloads open on the plate |
-| Print speed and light | Not seen | Yes | **Missing** |
+| Print speed and light | Not seen | Yes | Yes, until the next tool change in prints with several tools. Not tried on a printer yet |
 | Print again, history | Not seen | Yes | Recent models only |
 | Queue | Not seen | Yes | No |
 | Supports and brim | Yes | Not on the pages seen | Yes |
@@ -81,7 +82,7 @@ Looked at on the owner’s phone on 2026-12-27: Flash Studio 1.22.0 (its printer
 | More than four colors | Not seen | Not seen | Yes |
 | Real layer preview, any 3MF, no account | Not seen | Not seen | Yes |
 
-Planned order: speed and light; timelapse. Speed, light and timelapse need commands that Footsy does not send today, so each one needs a review against OpenCreator’s documentation first.
+Next: timelapse. It needs commands that Footsy does not send today, so it needs a review against OpenCreator’s documentation first.
 
 ## The intended phone workflow
 
