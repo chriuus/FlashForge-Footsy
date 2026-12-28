@@ -22,14 +22,20 @@ class MainActivity : Activity() {
         { ui.tell("That didn’t work", it) }) }
 
     internal data class Session(val project: Project, val export: CreatorExport?, val item: Recents.Item)
-    private enum class At { HOME, MODEL, LAYERS, CAMERA }
+    private enum class At { HOME, MODEL, LAYERS, CAMERA, SHOP }
     /** A file that is being read. It outlives a turned screen, and the last screen gets the result. Main thread only. */
     private class Opening(val source: Uri) {
         var result: Result<Session>? = null
         var item: Recents.Item? = null
         var receiver: ((Opening) -> Unit)? = null
     }
-    private data class Kept(val session: Session?, val at: At, val plate: Int, val opening: Opening?)
+    private data class Kept(val session: Session?, val at: At, val plate: Int, val opening: Opening?, val pages: Bundle?, val shopped: Boolean, val download: ShopDownload?)
+    private var shop: ShopScreen? = null
+    /** Where the user was on MakerWorld. */
+    private var pages: Bundle? = null
+    /** The open model came from there, so Back returns to it. */
+    private var shopped = false
+    internal var download: ShopDownload? = null
     private var session: Session? = null
     private var at = At.HOME
     private var home: HomeScreen? = null
@@ -44,13 +50,16 @@ class MainActivity : Activity() {
         if (SliceJobs.input == null) SliceJobs.clear(this)
         ProjectReader.clean(cacheDir)
         val kept = lastNonConfigurationInstance as? Kept
+        pages = kept?.pages ?: savedInstanceState?.getBundle("pages")
+        shopped = kept?.shopped == true
+        download = kept?.download
         if (kept?.opening != null) wait(kept.opening)
         else if (kept?.session != null) {
             session = kept.session
             model = ModelScreen(this, kept.session, kept.plate)
-            when (kept.at) { At.HOME -> goHome(); At.MODEL -> showModel(); At.LAYERS -> { showModel(); showLayers() }; At.CAMERA -> showCamera() }
+            when (kept.at) { At.HOME -> goHome(); At.MODEL -> showModel(); At.LAYERS -> { showModel(); showLayers() }; At.CAMERA -> showCamera(); At.SHOP -> showShop() }
         } else {
-            if (kept?.at == At.CAMERA) showCamera() else goHome()
+            if (kept?.at == At.CAMERA) showCamera() else if (kept?.at == At.SHOP || savedInstanceState?.getBoolean("shop") == true) showShop() else goHome()
             val unfinished = savedInstanceState?.getString("opening")
             if (savedInstanceState == null) receive(intent)
             else if (unfinished != null) open(Uri.parse(unfinished))
@@ -61,11 +70,14 @@ class MainActivity : Activity() {
     override fun onSaveInstanceState(outState: Bundle) {
         opening?.let { outState.putString("opening", it.source.toString()) }
         if (at == At.MODEL || at == At.LAYERS) outState.putString("model", session?.item?.id)
+        shop?.let { pages = it.save() }
+        outState.putBundle("pages", pages)
+        outState.putBoolean("shop", at == At.SHOP)
         super.onSaveInstanceState(outState)
     }
     @Deprecated("Platform retention for the open model")
     override fun onRetainNonConfigurationInstance(): Any? =
-        if (session == null && opening == null && at != At.CAMERA) null else Kept(session, at, model?.plate ?: 0, opening)
+        Kept(session, at, model?.plate ?: 0, opening, shop?.save() ?: pages, shopped, download?.also { it.changed = null })
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
@@ -135,8 +147,12 @@ class MainActivity : Activity() {
         layers = null
     }
 
-    private fun load(source: Uri, read: () -> Recents.Item) = unless {
+    private fun load(source: Uri, shop: Boolean = false, read: () -> Recents.Item) = unless {
         close()
+        download?.cancel()
+        download = null
+        if (shop) this.shop?.pause() else putShopAway()
+        shopped = shop
         val job = Opening(source)
         wait(job)
         val app = applicationContext
@@ -165,7 +181,7 @@ class MainActivity : Activity() {
         cover(FrameLayout(this).apply {
             setBackgroundColor(ui.look.ground)
             at(ui.busy(getString(R.string.opening_project)), Gravity.CENTER)
-        }) { opening = null; goHome() }
+        }) { opening = null; leave() }
         job.receiver = ::opened
         if (job.result != null) opened(job)
     }
@@ -180,15 +196,46 @@ class MainActivity : Activity() {
             showModel()
         }.onFailure { problem ->
             job.item?.remove()
-            goHome()
+            leave()
             ui.tell("Couldn’t open this model", (problem as? Unreadable)?.message
                 ?: "Footsy opens 3MF projects made with Bambu Studio or OrcaSlicer, up to 128 MiB. On MakerWorld, choose the 3MF download.")
         }
     }
     private class Unreadable(message: String?) : Exception(message ?: "Its models are missing or use something Footsy can’t read yet.")
 
+    // ---- MakerWorld ----
+
+    internal fun showShop() {
+        at = At.SHOP
+        home = null
+        layers = null
+        val screen = shop ?: ShopScreen(this, pages).also { shop = it }
+        screen.resume()
+        cover(screen) { if (!screen.back()) closeShop() }
+    }
+    internal fun closeShop() {
+        download?.cancel()
+        download = null
+        shopped = false
+        goHome()
+    }
+    /** Remembers the page and gives back the memory of the website. */
+    private fun putShopAway() {
+        val screen = shop ?: return
+        pages = screen.save()
+        screen.pause()
+        shop = null
+        screen.drop()
+    }
+    internal fun openFromShop(item: Recents.Item) {
+        load(item.uri, true) { item.also { it.touch(null) } }
+    }
+    /** From a model back to where it came from. */
+    internal fun leave() { if (shopped) showShop() else goHome() }
+
     internal fun goHome() {
         at = At.HOME
+        putShopAway()
         layers = null
         home = HomeScreen(this)
         cover(home!!, null)
@@ -196,6 +243,7 @@ class MainActivity : Activity() {
 
     internal fun showCamera() {
         at = At.CAMERA
+        putShopAway()
         home = null
         layers = null
         cover(CameraScreen(this), ::goHome)
@@ -206,7 +254,7 @@ class MainActivity : Activity() {
         home = null
         layers = null
         val screen = model ?: return goHome()
-        cover(screen) { if (!screen.back()) goHome() }
+        cover(screen) { if (!screen.back()) leave() }
     }
 
     internal fun showLayers() {
@@ -225,7 +273,10 @@ class MainActivity : Activity() {
         mine.address?.let(then) ?: sheets.address { mine.address?.let(then) }
     }
     /** Inputs stay fixed while the engine works on them. */
-    internal fun slicing(active: Boolean) { model?.lock(active) }
+    internal fun slicing(active: Boolean) {
+        if (active && at != At.SHOP) putShopAway() // Orca needs the memory more.
+        model?.lock(active)
+    }
 
     private var unregisterBack: (() -> Unit)? = null
     private var back: (() -> Unit)? = null
@@ -256,16 +307,20 @@ class MainActivity : Activity() {
         super.onResume()
         model?.view?.onResume()
         layers?.view?.onResume()
+        if (at == At.SHOP) shop?.resume()
         watch.start()
     }
     override fun onPause() {
         watch.stop()
         model?.view?.onPause()
         layers?.view?.onPause()
+        shop?.pause()
         super.onPause()
     }
     override fun onDestroy() {
         worker.shutdownNow()
+        if (isFinishing) download?.cancel()
+        shop?.drop()
         super.onDestroy()
     }
 }

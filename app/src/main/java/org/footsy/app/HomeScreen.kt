@@ -1,9 +1,7 @@
 package org.footsy.app
 
 import android.annotation.SuppressLint
-import android.content.Intent
 import android.graphics.BitmapFactory
-import android.net.Uri
 import android.text.format.DateUtils
 import android.view.Gravity
 import android.view.View
@@ -57,9 +55,7 @@ internal class HomeScreen(private val host: MainActivity) : ScrollView(host) {
         player.changed = ::show
         show()
         page.add(ui.button(context.getString(R.string.open_file), Ui.Kind.MAIN, R.drawable.ic_open) { host.pick() }, 16)
-        page.add(ui.button("Find models on MakerWorld", Ui.Kind.QUIET, R.drawable.ic_web) {
-            runCatching { host.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://makerworld.com/"))) }
-        }.apply { background = ui.touch(ui.shape(look.surface, 18), 18) }, 10)
+        page.add(ui.button("Find models on MakerWorld", Ui.Kind.QUIET, R.drawable.ic_web) { host.showShop() }.apply { background = ui.touch(ui.shape(look.surface, 18), 18) }, 10)
         page.add(recent, 26)
         addView(FrameLayout(host).apply { at(page, Gravity.CENTER_HORIZONTAL, minOf(resources.displayMetrics.widthPixels, ui.dp(600))) })
         printer.setOnClickListener { if (host.mine.address == null) host.sheets.address {} else host.sheets.spools(null) { refreshPrinter() } }
@@ -173,7 +169,7 @@ internal class HomeScreen(private val host: MainActivity) : ScrollView(host) {
         recent.removeAllViews()
         val items = host.recents.list()
         if (items.isEmpty()) {
-            recent.add(ui.text("On MakerWorld, download the 3MF of a model. Then tap the download and choose Footsy.", 15, look.soft).apply { gravity = Gravity.CENTER_HORIZONTAL })
+            recent.add(ui.text("Find a model on MakerWorld and choose Download 3MF next to the green button. It opens right here.", 15, look.soft).apply { gravity = Gravity.CENTER_HORIZONTAL })
             return
         }
         recent.add(ui.title("Recent models"))

@@ -51,7 +51,7 @@ internal class ModelScreen(private val host: MainActivity, session: MainActivity
         view.whenReady { stage.removeView(busy) }
         stage.addView(view, -1, -1)
         stage.at(busy, Gravity.CENTER)
-        top.addView(ui.round(R.drawable.ic_back, "Back to start") { if (!back()) host.goHome() })
+        top.addView(ui.round(R.drawable.ic_back, "Back to start") { if (!back()) host.leave() })
         top.addView(View(host), LayoutParams(0, 1, 1f))
         top.addView(swap)
         stage.at(top, Gravity.TOP, -1)

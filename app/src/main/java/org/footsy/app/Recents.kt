@@ -72,7 +72,7 @@ internal class Recents(context: Context) {
     }
 
     companion object {
-        private const val LARGEST = 128L shl 20
+        const val LARGEST = 128L shl 20
         private const val ROOM = 512L shl 20
         private const val MOST = 12
         private val ID = Regex("[0-9a-f]{24}")

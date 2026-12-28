@@ -10,13 +10,15 @@ FlashForge Footsy is an independent Android app that aims to give Flashforge Cre
 - **Monitoring.** Camera, progress and failure alerts, at home or away.
 - **Printer safety first.** Orca generates the toolpaths and OpenCreator runs the machine. Footsy does not write its own movement code. See [printer safety](docs/PROJECT.md#printer-safety).
 
-> **Early development.** Footsy opens 3MF files you downloaded, and private development builds also convert, slice, send and start them. The owner has printed a one-color and a four-tool color-mixed model on a Creator 5 straight from the phone. MakerWorld browsing inside the app, the camera and failure alerts are not built yet. Public builds do not include the slicer or printer profiles.
+> **Early development.** Footsy opens 3MF files from MakerWorld or your phone, and private development builds also convert, slice, send and start them. The owner has printed a one-color and a four-tool color-mixed model on a Creator 5 straight from the phone. Public builds do not include the slicer or printer profiles.
 
 ## What works today
 
-**0.8.0-dev** has three screens: home, the model, and the sliced layers.
+**0.8.0-dev** has a home screen, MakerWorld, the model and the sliced layers.
 
-**Home** shows your printer, the models you opened recently, and a shortcut to MakerWorld in your browser. Enter the printer’s address once. While Footsy is open it shows what the printer is doing, with progress, time left, temperatures and the four loaded spools. It only reads. Pausing and canceling still happen on the printer or its web page.
+**Home** shows your printer, the models you opened recently, and the way to MakerWorld. Enter the printer’s address once. While Footsy is open it shows what the printer is doing, with progress, time left, temperatures and the four loaded spools.
+
+**MakerWorld** is the real website inside Footsy, and a 3MF you download there opens straight on the plate. Sign in with your email address and Bambu Lab password. Google and Facebook don’t allow signing in inside other apps, so for those use your browser. Footsy does not read your password or your account. The menu has a button that signs you out and removes everything the site stored.
 
 **Opening a model.** Use **Open a model**, or tap a downloaded 3MF and choose Footsy. Files can be up to 128 MiB. Footsy keeps a private copy, so recent models open again after the download is gone.
 
@@ -32,11 +34,11 @@ FlashForge Footsy is an independent Android app that aims to give Flashforge Cre
 
 **While it prints**, the home screen shows progress, the camera and buttons to pause, resume or cancel. Each one asks first and only acts on the print you see. With the [Creator 5 AI](https://github.com/FlashForge-C5-Modding-Group/c5-ai) plugin on the printer, Footsy also shows what its failure check says. The plugin itself sends the alerts to your phone, for example through ntfy.
 
-A build without the local profiles only opens and previews files. The app has one Android permission, network access, used only for a printer on your own network. See [conversion setup and limitations](docs/CONVERSION.md).
+A build without the local profiles only opens and previews files. The app has one Android permission, network access, used for the printer on your own network, and for MakerWorld when you open it. See [conversion setup and limitations](docs/CONVERSION.md).
 
 ## Roadmap
 
-Next: MakerWorld inside the app, then skipping a failed part. See [how Footsy compares](docs/PROJECT.md#compared-with-flash-studio-and-bambu-handy).
+Next: skipping a failed part. See [how Footsy compares](docs/PROJECT.md#compared-with-flash-studio-and-bambu-handy).
 
 Footsy is moving to [OrcaStudio Android](https://github.com/BaIanced/OrcaStudio-Android) and its upstream OrcaSlicer engine. The [developer-only engine test](engine/README.md) sliced nine reviewed converted plates on Android, including painted models with mixed filaments and gradients. See [comparison results and limitations](docs/ENGINE.md#converted-3mf-experiments). The existing section and wall views are frozen experiments. The layer preview uses Orca's generated toolpaths.
 
@@ -52,8 +54,8 @@ These features are planned. The Creator 5 Pro has not been tested.
 
 ## Try the preview
 
-1. Download an editable print profile (3MF) from MakerWorld in your browser, or use any Bambu Studio or OrcaSlicer 3MF.
-2. Tap the finished download and choose Footsy, or launch Footsy and tap **Open a model**. The picker allows all files because apps vary in how they identify 3MFs.
+1. Tap **Find models on MakerWorld**, sign in there and open a model. Tap the small arrow next to the green button and choose **Download 3MF**. It opens on the plate. Any other Bambu Studio or OrcaSlicer 3MF works too.
+2. For a file you already have, tap **Open a model**, or tap the file and choose Footsy. The picker allows all files because apps vary in how they identify 3MFs.
 3. Drag to turn the model and pinch to zoom. Gradient colors approximate the source curve.
 4. Tap the arrows button to arrange the plate from above. Tap models to select several, then drag one to move them together. Turn, resize or copy what you selected, or tap the angle or the percentage to enter an exact number. You can leave models out, and undo or redo every edit. Footsy warns when a model that you changed comes closer than about 1 mm to another one.
 5. Tap the cut button to look inside. The outlines show where the painted surface meets the chosen height. **Walls** estimates wall centers with fixed widths. These are previews and do not show toolpaths or supports.
