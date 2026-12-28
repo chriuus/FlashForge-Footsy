@@ -119,7 +119,9 @@ internal class ModelScreen(private val host: MainActivity, session: MainActivity
     /** The printer reported its spools. Follow them, but leave a finished slice and choices made by hand alone. */
     fun spoolsRead() {
         val export = export ?: return
-        if (locked || export.stale.isNotEmpty() || (SliceJobs.input?.export === export && SliceJobs.state is SliceJobs.Done)) return
+        if (locked || export.stale.isNotEmpty()) return
+        // The tools can have other numbers now, so show them again.
+        if (SliceJobs.input?.export === export && SliceJobs.state is SliceJobs.Done) { if (mode == Mode.VIEW) refresh(); return }
         val before = export.options.map { it.choice }
         mine.follow(export, false)
         if (export.options.map { it.choice } != before) slicer?.refresh()
@@ -266,7 +268,7 @@ internal class ModelScreen(private val host: MainActivity, session: MainActivity
 
     private fun spools(option: CreatorExport.Option, choice: ToolChoice) = LinearLayout(host).apply {
         val known = compare(option, choice)
-        for (tool in 1..4) {
+        for (tool in mine.order) {
             val hex = choice.spools[tool]
             val used = tool in choice.used
             val need = known?.get(tool)
@@ -274,12 +276,12 @@ internal class ModelScreen(private val host: MainActivity, session: MainActivity
                 gravity = Gravity.CENTER_HORIZONTAL
                 background = ui.touch(ui.shape(look.surface, 16), 16)
                 setPadding(0, ui.dp(4), 0, ui.dp(4))
-                addView(SpoolView(ui, tool, hex, when (need) { null -> SpoolView.Mark.NONE; 2 -> SpoolView.Mark.LOAD; else -> SpoolView.Mark.READY }), ui.dp(68), ui.dp(68))
+                addView(SpoolView(ui, mine.heads.getValue(tool), hex, when (need) { null -> SpoolView.Mark.NONE; 2 -> SpoolView.Mark.LOAD; else -> SpoolView.Mark.READY }), ui.dp(68), ui.dp(68))
                 val name = if (!used) "Not used" else if (need == 2) "Load this" else (if (need == null) null else mine.spools[tool]?.title?.ifEmpty { null }) ?: option.slots.first().material
                 addView(ui.text(name, 12, if (need == 2) look.warn else look.soft, if (need == 2) 700 else 400).apply {
                     gravity = Gravity.CENTER_HORIZONTAL; maxLines = 2; ellipsize = android.text.TextUtils.TruncateAt.END; setPadding(ui.dp(2), ui.dp(6), ui.dp(2), 0) })
                 alpha = if (used) 1f else .5f
-                contentDescription = "Tool $tool, " + (hex?.let { "color ${it.take(7)}, $name" } ?: "empty") + ". Change"
+                contentDescription = "${mine.name(tool)}, " + (hex?.let { "color ${it.take(7)}, $name" } ?: "empty") + ". Change"
                 setOnClickListener { chooseSpool(tool) }
             }, LayoutParams(0, -2, 1f))
         }
@@ -290,7 +292,7 @@ internal class ModelScreen(private val host: MainActivity, session: MainActivity
         val family = option.slots.first().material
         if (known == null) return if (mine.address == null) ui.button("Connect my printer", icon = R.drawable.ic_printer) { host.sheets.address(::follow) }
             else ui.setting("Spools on your printer", "Not known yet") { printerSpools() }
-        fun tools(list: Collection<Int>) = if (list.size == 1) "Tool ${list.single()}" else "Tools " + list.sorted().let { it.dropLast(1).joinToString(", ") + " and ${it.last()}" }
+        fun tools(list: Collection<Int>) = if (list.size == 1) mine.name(list.single()) else "Tools " + list.map(mine.heads::getValue).sorted().let { it.dropLast(1).joinToString(", ") + " and ${it.last()}" }
         val load = known.filterValues { it == 2 }.keys
         val other = load.filter { tool -> mine.spools[tool]?.let { !it.suits(family) } == true }
         val near = known.filterValues { it == 1 }.keys
@@ -405,8 +407,8 @@ internal class ModelScreen(private val host: MainActivity, session: MainActivity
         panel.add(ui.setting("About this file", "${project.physical.size} filaments") { about() }, 6)
     }
 
-    private fun describe(blend: Blend) = blend.tool?.let { "Tool $it" } ?:
-        blend.parts.toSortedMap().entries.joinToString(" + ") { (tool, layers) -> if (layers == 1) "T$tool" else "$layers× T$tool" }
+    private fun describe(blend: Blend) = blend.tool?.let(mine::name) ?: mine.heads.let { heads ->
+        blend.parts.mapKeys { heads.getValue(it.key) }.toSortedMap().entries.joinToString(" + ") { (head, layers) -> if (layers == 1) "T$head" else "$layers× T$head" } }
 
     /** One source color: how it looks in the file, what it prints as, and the tools that make it. */
     private fun colorRow(option: CreatorExport.Option, choice: ToolChoice, row: ColorRow): View {
@@ -443,10 +445,10 @@ internal class ModelScreen(private val host: MainActivity, session: MainActivity
         for (row in option.slots) if (free(row.hex)) items.add(Ui.Item("Color ${row.id} of this model", hexes = listOf(row.hex)) { load(row.hex) })
         for ((name, hex) in ToolChoice.BASICS) if (free(hex)) items.add(Ui.Item(name, hexes = listOf(hex)) { load(hex) })
         items.add(Ui.Item("Enter a color code", icon = R.drawable.ic_palette) { host.sheets.color(tool, current, ::load) })
-        for (other in 1..4) if (other != tool && (current != null || other in choice.spools))
-            items.add(Ui.Item("Swap with Tool $other", icon = R.drawable.ic_move) { change(choice.swap(tool, other)) })
-        if (current != null && choice.spools.size > 1) items.add(Ui.Item("Leave Tool $tool empty", icon = R.drawable.ic_close) { load(null) })
-        ui.list("Spool on Tool $tool", "Footsy matches the model’s colors to the spools you pick.", items)
+        for (other in mine.order) if (other != tool && (current != null || other in choice.spools))
+            items.add(Ui.Item("Swap with ${mine.name(other)}", icon = R.drawable.ic_move) { change(choice.swap(tool, other)) })
+        if (current != null && choice.spools.size > 1) items.add(Ui.Item("Leave ${mine.name(tool)} empty", icon = R.drawable.ic_close) { load(null) })
+        ui.list("Spool on ${mine.name(tool)}", "Footsy matches the model’s colors to the spools you pick.", items)
     }
 
     private fun chooseSet() {

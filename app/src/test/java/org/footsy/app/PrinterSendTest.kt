@@ -233,5 +233,19 @@ class PrinterSendTest {
         val other = good + (2 to Spool("#0A2989", "PLA+", "SUNLU"))
         assertEquals(emptyList<String>(), check(other, emptyMap()))
         assertEquals(listOf("Tool 1: SUNLU PLA", "Tool 2: SUNLU PLA+ in a different color than you chose"), PrintStart.lines(setOf(2, 1), colors, other))
+        // The printer's tool map changed after slicing: every color is there, but the file would print them swapped.
+        val swapped = mapOf(1 to Spool("#FFEB3B", "PLA+", "SUNLU", head = 2), 2 to Spool("#212121", "PLA", "SUNLU", head = 1))
+        assertEquals(listOf("Tool 1 is on Tool 2", "Tool 2 is on Tool 1"), check(swapped, emptyMap()).map {
+            Regex("The color this file prints with (Tool .) (is on Tool .)[.] .*slice again[.]").matchEntire(it)!!.destructured.let { (a, b) -> "$a $b" } })
+        // Two spools look alike and one of them is replaced or gone: nothing moved.
+        val alike = mapOf(1 to "#112231", 2 to "#112232")
+        fun like(second: Spool?) = PrintStart.problems(setOf(1, 2), alike, emptyMap(), "PLA",
+            listOfNotNull(1 to Spool("#112231", "PLA"), second?.let { 2 to it }).toMap()) { null }
+        assertEquals(listOf("Tool 2 has no filament."), like(null))
+        assertEquals(emptyList<String>(), like(Spool("#FFEB3B", "PLA")))
+        // A map that was there when slicing is fine. The names follow the toolheads.
+        val mapped = mapOf(1 to Spool("#212121", "PLA", "SUNLU", head = 3), 2 to Spool("#FFEB3B", "PLA+", "SUNLU", head = 2))
+        assertEquals(emptyList<String>(), check(mapped))
+        assertEquals(listOf("Tool 2: SUNLU PLA+", "Tool 3: SUNLU PLA"), PrintStart.lines(setOf(1, 2), colors, mapped))
     }
 }

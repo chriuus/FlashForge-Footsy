@@ -192,7 +192,7 @@ internal class GcodeCheck private constructor(private val tools: Set<Int>, priva
             if (tool < 0 && tools.size > 1) problem("filament moves before a tool is selected.")
             val now = if (tool < 0) tools.single() else tool
             if (target[now] < 0) trusted.add(now)
-            else if (!hot[now]) problem("filament moves while Tool ${now + 1} is not hot.")
+            else if (!hot[now]) problem("filament moves while T$now is not hot.")
             if (e < -MOST_BACK) problem("filament is pulled back %.1f mm.".format(-e))
             if (e > 0 && !flat && e > MOST_BACK) problem("%.1f mm of filament is pushed out in one place.".format(e))
             if (e > 0 && flat) {
@@ -252,8 +252,8 @@ internal class GcodeCheck private constructor(private val tools: Set<Int>, priva
                 val v = values("ST")
                 val s = v?.get('S') ?: return refuse()
                 val t = v['T']?.toInt() ?: if (tool >= 0) tool else tools.singleOrNull() ?: return refuse()
-                if (t !in tools || v['T']?.let { it != t.toDouble() } == true) return problem("Tool ${t + 1} is heated but this plate does not use it.")
-                if (s !in 0.0..nozzle.last.toDouble()) return problem("Tool ${t + 1} is set to %.0f °C. The limit for $family is ${nozzle.last}.".format(s))
+                if (t !in tools || v['T']?.let { it != t.toDouble() } == true) return problem("T$t is heated but this plate does not use it.")
+                if (s !in 0.0..nozzle.last.toDouble()) return problem("T$t is set to %.0f °C. The limit for $family is ${nozzle.last}.".format(s))
                 target[t] = s.toInt()
                 if (s >= nozzle.first) heats[t].add(s.toInt())
                 // Standby needs a wait before the tool prints again.
@@ -262,7 +262,7 @@ internal class GcodeCheck private constructor(private val tools: Set<Int>, priva
             "T0", "T1", "T2", "T3" -> {
                 if (rest.isNotEmpty()) return refuse()
                 tool = name[1] - '0'
-                if (tool !in tools) problem("Tool ${tool + 1} is selected but this plate does not use it.")
+                if (tool !in tools) problem("T$tool is selected but this plate does not use it.")
                 selected.add(tool)
             }
             "SET_VELOCITY_LIMIT" -> if (single("ACCEL")?.toWhole() !in 1..30000) refuse()
@@ -316,11 +316,11 @@ internal class GcodeCheck private constructor(private val tools: Set<Int>, priva
             wrong("The file was not made for a Creator 5 with OpenCreator.")
         // Each tool has to be heated for its own filament.
         for (t in tools) if (heats[t].any { heat -> NOZZLES.none { numbers(it)?.getOrNull(t) == heat.toDouble() } })
-            wrong("Tool ${t + 1} is heated to ${heats[t].joinToString(" and ")} °C, but its filament is set to ${numbers(NOZZLES[0])?.getOrNull(t)?.toInt()} °C.")
+            wrong("T$t is heated to ${heats[t].joinToString(" and ")} °C, but its filament is set to ${numbers(NOZZLES[0])?.getOrNull(t)?.toInt()} °C.")
         val materials = settings["filament_type"]?.split(';')
         if (materials == null || tools.any { materials.getOrNull(it)?.trim('"', ' ') != family }) wrong("The file is not sliced for $family.")
         // With several tools Orca always heats and waits itself. Only a single-tool file may leave it to OpenCreator.
-        if (trusted.isNotEmpty() && tools.size > 1) wrong("Tool ${trusted.first() + 1} prints before it is heated.")
+        if (trusted.isNotEmpty() && tools.size > 1) wrong("T${trusted.first()} prints before it is heated.")
     }
 
     /**

@@ -9,21 +9,32 @@ internal object PrintStart {
     }
 
     fun problems(used: Set<Int>, colors: Map<Int, String>, sliced: Map<Int, Filaments.Profile>, family: String,
-                 spools: Map<Int, Spool>, profile: (Spool) -> Filaments.Profile?): List<String> = used.sorted().mapNotNull { tool ->
+                 spools: Map<Int, Spool>, profile: (Spool) -> Filaments.Profile?): List<String> = order(used, spools).mapNotNull { tool ->
         val spool = spools[tool]
+        val name = "Tool ${Spool.heads(spools).getValue(tool)}"
+        val wanted = colors.getValue(tool)
+        // The color is there, but the file would print with another tool. That happens when the printer's tool map changes.
+        // A tool that holds its own color does not count, because two spools can look alike.
+        fun fits(t: Int, color: String?) = color != null && spools[t]?.hex?.let { ToolChoice.near(it, color) } == true
+        val moved = if (spool?.hex == null || fits(tool, wanted)) null else
+            spools.keys.firstOrNull { it != tool && fits(it, wanted) && !(it in used && fits(it, colors[it])) }
         when {
-            spool == null -> "Tool $tool has no filament."
-            !spool.suits(family) -> "Tool $tool holds ${spool.material}, but this file is sliced for $family."
+            moved != null -> "The color this file prints with $name is on Tool ${Spool.heads(spools).getValue(moved)}. Check the spools of the model and slice again."
+            spool == null -> "$name has no filament."
+            !spool.suits(family) -> "$name holds ${spool.material}, but this file is sliced for $family."
             spool.hex != null && ToolChoice.near(spool.hex, colors.getValue(tool)) && profile(spool)?.name != sliced[tool]?.name ->
-                "The filament settings for Tool $tool changed since slicing. Slice again."
+                "The filament settings for $name changed since slicing. Slice again."
             else -> null
         }
     }
 
-    /** One line per tool for the last look before a start. */
-    fun lines(used: Set<Int>, colors: Map<Int, String>, spools: Map<Int, Spool>): List<String> = used.sorted().map { tool ->
+    /** The tools in the order of their toolheads. */
+    fun order(used: Set<Int>, spools: Map<Int, Spool>) = Spool.heads(spools).let { heads -> used.sortedBy(heads::getValue) }
+
+    /** One line per tool for the last look before a start, in [order]. */
+    fun lines(used: Set<Int>, colors: Map<Int, String>, spools: Map<Int, Spool>): List<String> = order(used, spools).map { tool ->
         val spool = spools.getValue(tool)
-        "Tool $tool: " + spool.title.ifEmpty { "unknown filament" } + when {
+        "Tool ${Spool.heads(spools).getValue(tool)}: " + spool.title.ifEmpty { "unknown filament" } + when {
             spool.hex == null -> ", color not known"
             ToolChoice.near(spool.hex, colors.getValue(tool)) -> ""
             else -> " in a different color than you chose"

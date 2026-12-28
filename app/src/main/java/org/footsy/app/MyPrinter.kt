@@ -20,13 +20,20 @@ internal class MyPrinter(context: Context) {
         get() = runCatching {
             prefs.getString("loaded", null)!!.split(' ').associate {
                 val value = it.substringAfter('=').split(',').map(Uri::decode)
-                it.substringBefore('=').toInt() to Spool(value[0].ifEmpty { null }, value.getOrElse(1) { "" }, value.getOrElse(2) { "" }, value.getOrNull(3))
-            }.also { spools -> require(spools.all { (t, s) -> t in 1..4 && (s.hex == null || Regex("#[0-9A-Fa-f]{6}").matches(s.hex)) }) }
+                val tool = it.substringBefore('=').split('@').map(String::toInt)
+                tool[0] to Spool(value[0].ifEmpty { null }, value.getOrElse(1) { "" }, value.getOrElse(2) { "" }, value.getOrNull(3), tool.getOrNull(1))
+            }.also { spools -> require(spools.all { (t, s) -> t in 1..4 && (s.head ?: t) in 1..4 && (s.hex == null || Regex("#[0-9A-Fa-f]{6}").matches(s.hex)) }) }
         }.getOrDefault(emptyMap())
         set(spools) = prefs.edit().remove("spools").apply {
             if (spools.isEmpty()) remove("loaded") else putString("loaded", spools.entries.joinToString(" ") { (tool, s) ->
-                "$tool=" + listOfNotNull(s.hex.orEmpty(), s.material, s.brand, s.profile).joinToString(",") { Uri.encode(it, "#") } })
+                "$tool${s.head?.let { "@$it" }.orEmpty()}=" + listOfNotNull(s.hex.orEmpty(), s.material, s.brand, s.profile).joinToString(",") { Uri.encode(it, "#") } })
         }.apply()
+
+    /** The toolhead number to show for each tool. See [Spool.heads]. */
+    val heads: Map<Int, Int> get() = Spool.heads(spools)
+    fun name(tool: Int) = "Tool ${heads.getValue(tool)}"
+    /** Tools in the order of the toolheads. */
+    val order: List<Int> get() = heads.let { heads -> (1..4).sortedBy(heads::getValue) }
 
     /** Keep freshly read spools, with colors and profiles the user picked by hand. */
     fun remember(read: Map<Int, Spool>): Map<Int, Spool> {

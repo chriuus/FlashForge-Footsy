@@ -16,7 +16,9 @@ import java.util.Locale
 /** One loaded spool. [hex] is missing when the printer has filament but no color for it. */
 internal data class Spool(val hex: String?, val material: String = "", val brand: String = "",
                           /** Name of a filament profile picked by hand. Empty stands for the generic one. */
-                          val profile: String? = null) {
+                          val profile: String? = null,
+                          /** The toolhead it sits on, 1 to 4, when the printer says so. Its tool map can differ from that. */
+                          val head: Int? = null) {
     val title get() = "$brand $material".trim()
     /** The same filament as far as the printer can tell, so a profile picked by hand still fits. */
     fun like(other: Spool?) = other != null && hex == other.hex && material == other.material && brand == other.brand
@@ -28,6 +30,21 @@ internal data class Spool(val hex: String?, val material: String = "", val brand
         // Filled filament needs its own temperatures, so PLA-CF is not PLA.
         val filled = { s: String -> Regex("[^A-Z](CF|GF)").containsMatchIn(s) }
         return own.takeWhile { it in 'A'..'Z' } == family.takeWhile { it in 'A'..'Z' } && filled(own) == filled(family)
+    }
+
+    companion object {
+        /**
+         * The number that people see for each tool. Inside Footsy tool 1 is T0, because sliced files need that. OpenCreator
+         * can point T0 at another toolhead, so on the screen a tool has the number of the toolhead that really prints.
+         */
+        fun heads(spools: Map<Int, Spool>): Map<Int, Int> {
+            val known = spools.mapNotNull { (tool, spool) -> spool.head?.let { tool to it } }.toMap()
+            if (known.values.toSet().size != known.size) return (1..4).associateWith { it }
+            val free = ((1..4) - known.values.toSet()).toMutableList()
+            val rest = (1..4) - known.keys
+            val own = rest.filter { free.remove(it) }
+            return known + own.associateWith { it } + (rest - own.toSet()).zip(free)
+        }
     }
 }
 
@@ -474,9 +491,10 @@ internal class PrinterLink(address: String) {
                 if (!filled) continue
                 val map = lane["map"].list().mapNotNull { it.text() }.flatMap { it.split(',') }.mapNotNull {
                     Regex("T([0-3])").matchEntire(it.trim())?.groupValues?.get(1)?.toInt() }
-                // Without a map, a lane named after its toolhead feeds that toolhead.
-                val tools = map.ifEmpty { listOfNotNull(Regex(".* extruder([0-3])").matchEntire(name)?.groupValues?.get(1)?.toInt()) }
-                val spool = Spool(color(lane["color"].text()), plain(lane["material"]), plain(lane["spool_vendor"]))
+                // Without a filament changer, OpenCreator names each lane after its toolhead.
+                val head = Regex(".* extruder([0-3])").matchEntire(name)?.groupValues?.get(1)?.toInt()
+                val tools = map.ifEmpty { listOfNotNull(head) }
+                val spool = Spool(color(lane["color"].text()), plain(lane["material"]), plain(lane["spool_vendor"]), head = head?.plus(1))
                 for (tool in tools) found.putIfAbsent(tool + 1, spool)
             }
             return found

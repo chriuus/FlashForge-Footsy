@@ -35,6 +35,19 @@ class PrinterLinkTest {
         "AFC_lane extruder2":{"map":["T0"],"color":"","material":"","load":true},
         "AFC_lane extruder3":{"map":["T3"],"color":"#FFFFFF","material":"PLA","prep":false,"load":false,"tool_loaded":false}"""
 
+    @Test fun toolsAreShownWithTheNumberOfTheirToolhead() {
+        fun heads(vararg of: Pair<Int, Int?>) = Spool.heads(of.associate { (tool, head) -> tool to Spool("#000000", head = head) }).toSortedMap().values.toList()
+        assertEquals(listOf(1, 2, 3, 4), heads())
+        // The printer sends T0 to its third toolhead and T2 to the first.
+        assertEquals(listOf(3, 2, 1, 4), heads(1 to 3, 2 to 2, 3 to 1, 4 to 4))
+        // An empty toolhead is not reported, so it gets the number that is left.
+        assertEquals(listOf(3, 2, 1, 4), heads(1 to 3, 2 to 2, 4 to 4))
+        assertEquals(listOf(1, 2, 3, 4), heads(1 to null, 3 to null))
+        assertEquals(listOf(2, 1, 3, 4), heads(1 to 2, 3 to null))
+        // Two tools on one toolhead cannot have the same number.
+        assertEquals(listOf(1, 2, 3, 4), heads(1 to 3, 2 to 3))
+    }
+
     @Test fun readsSpoolsByToolAndOnlyEverReads() {
         printer({ path -> 200 to when (path) {
             "/printer/objects/list" -> """{"result":{"objects":["AFC","AFC_lane extruder0","AFC_lane extruder1","AFC_lane extruder2","AFC_lane extruder3","extruder"]}}"""
@@ -42,7 +55,7 @@ class PrinterLinkTest {
             else -> """{"result":{"status":{$lanes}}}"""
         } }) { link, seen ->
             // T0 prints from the lane that is mapped to it, not from the first lane.
-            assertEquals(mapOf(1 to Spool(null, ""), 2 to Spool("#8E9089", "PETG"), 3 to Spool("#C12E1F", "PLA+", "SUNLU")), link.spools())
+            assertEquals(mapOf(1 to Spool(null, "", head = 3), 2 to Spool("#8E9089", "PETG", head = 2), 3 to Spool("#C12E1F", "PLA+", "SUNLU", head = 1)), link.spools())
             assertEquals(3, seen.size)
             assertTrue(seen.all { it.startsWith("GET /printer/objects/list ") || it.startsWith("GET /printer/objects/query?") })
             assertTrue(seen.last().contains("AFC_lane%20extruder0&AFC_lane%20extruder1"))

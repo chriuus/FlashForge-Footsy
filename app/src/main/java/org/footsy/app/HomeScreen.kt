@@ -109,14 +109,14 @@ internal class HomeScreen(private val host: MainActivity) : ScrollView(host) {
             line?.let { printer.add(ui.text(it, 15, look.soft), 4) }
         }
         printer.add(LinearLayout(host).apply {
-            for (tool in 1..4) {
+            for (tool in mine.order) {
                 val spool = mine.spools[tool]
                 addView(ui.column().apply {
                     gravity = Gravity.CENTER_HORIZONTAL
-                    addView(SpoolView(ui, tool, if (spool == null) null else spool.hex ?: "#9A9FAA"), ui.dp(58), ui.dp(58))
+                    addView(SpoolView(ui, mine.heads.getValue(tool), if (spool == null) null else spool.hex ?: "#9A9FAA"), ui.dp(58), ui.dp(58))
                     addView(ui.text(if (spool == null) "Empty" else spool.title.ifEmpty { "Loaded" }, 12, look.soft).apply {
                         gravity = Gravity.CENTER_HORIZONTAL; maxLines = 2; setPadding(ui.dp(2), ui.dp(6), ui.dp(2), 0) })
-                    contentDescription = "Tool $tool, " + (spool?.let { it.title.ifEmpty { "loaded" } } ?: "empty")
+                    contentDescription = "${mine.name(tool)}, " + (spool?.let { it.title.ifEmpty { "loaded" } } ?: "empty")
                 }, LinearLayout.LayoutParams(0, -2, 1f))
             }
         }, 16)

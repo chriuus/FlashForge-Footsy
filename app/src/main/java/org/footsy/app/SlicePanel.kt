@@ -189,7 +189,7 @@ internal class SlicePanel(private val host: MainActivity, private val project: P
                 })
             })
             val lines = PrintStart.lines(input.choice.used, input.choice.spools, spools)
-            input.choice.used.sorted().zip(lines).forEachIndexed { i, (tool, text) -> add(ui.row().apply {
+            PrintStart.order(input.choice.used, spools).zip(lines).forEachIndexed { i, (tool, text) -> add(ui.row().apply {
                 addView(ui.dot(spools[tool]?.hex))
                 fill(ui.text(text, 15), 12)
             }, if (i == 0) 16 else 8) }
@@ -275,10 +275,11 @@ internal class SlicePanel(private val host: MainActivity, private val project: P
         if (r.collision) add(ui.note("Orca found paths that collide. Don’t print this slice.", false), 8)
         for (w in r.warnings) add(ui.note(w, false), 8)
         add(ui.text("${r.time}  ·  ${r.layers} layers  ·  %.1f g".format(r.grams), 17, look.ink, 700), 16)
-        for (use in r.uses) add(ui.row().apply {
+        val mine = host.mine
+        for (use in r.uses.sortedBy { mine.heads[it.row] }) add(ui.row().apply {
             addView(ui.dot(input.choice.spools[use.row]))
             fill(ui.column().apply {
-                addView(ui.text("Tool ${use.row}   %.1f g".format(use.grams), 16, look.ink, 600))
+                addView(ui.text("${mine.name(use.row)}   %.1f g".format(use.grams), 16, look.ink, 600))
                 addView(ui.text(listOfNotNull(input.filaments[use.row]?.name ?: Filaments.base(input.work.rows[input.choice.blends.keys.first() - 1].material),
                     if (use.tower >= .05) "%.1f g tower".format(use.tower) else null,
                     if (use.support >= .05) "%.1f g support".format(use.support) else null).joinToString("  ·  "), 13, look.soft))
@@ -288,9 +289,9 @@ internal class SlicePanel(private val host: MainActivity, private val project: P
             if (input.choice.blends.size > input.choice.used.size || input.choice.mixed.isNotEmpty())
                 "${input.choice.blends.size} colors printed with ${input.choice.used.size} spools" +
                     input.choice.mixed.size.let { if (it > 0) ", $it of them mixed" else "" } + "." else null,
-            if (r.toolCommands > 0) "${r.toolCommands} tool selections" + (r.firstRow?.let { ", the model starts with Tool $it" } ?: "") + "." else null,
+            if (r.toolCommands > 0) "${r.toolCommands} tool selections" + (r.firstRow?.let { ", the model starts with ${mine.name(it)}" } ?: "") + "." else null,
             if (r.nested) "Some parts sit very near or inside each other. Orca compared the printed paths of every layer and found no collision." else null,
-            if (r.heatCommands == 0) "Only Tool 1 prints, so OpenCreator takes the heating from the file’s settings. Footsy checked those." else null,
+            if (r.heatCommands == 0) "Only one tool prints, so OpenCreator takes the heating from the file’s settings. Footsy checked those." else null,
             done.sent?.let { "On your printer as ${it.name}." },
             done.saved?.let { "Saved as Downloads/Footsy/$it." },
             "Sliced by Orca on this phone.")

@@ -123,7 +123,7 @@ internal class LayerScreen(private val host: MainActivity, private val input: Sl
             text.append("⬤", ForegroundColorSpan(color or 0xFF000000.toInt()), 0).append(" ").append(name.replace(' ', '\u00A0'))
         }
         if (view.roles) p.roles(layer).mapNotNull { LayerPaths.ROLES[it] }.distinct().forEach { chip(it.second, it.first) }
-        else (if (view.flat) p.rows(layer) else (0..layer).flatMap(p::rows).distinct().sorted()).forEach { chip(toolColors.getOrElse(it - 1) { 0x808080 }, "Tool $it") }
+        else (if (view.flat) p.rows(layer) else (0..layer).flatMap(p::rows).distinct()).sortedBy { host.mine.heads[it] }.forEach { chip(toolColors.getOrElse(it - 1) { 0x808080 }, host.mine.name(it)) }
         legend.text = text
     }
 }

@@ -75,11 +75,11 @@ internal class PrinterSheets(private val host: MainActivity) {
         val known = mine.address
         val family = export?.slots?.firstOrNull()?.material
         val items = mutableListOf<Ui.Item>()
-        for (tool in 1..4) {
+        for (tool in mine.order) {
             val spool = here[tool]
             val settings = if (spool != null && family != null && spool.suits(family) && export.filaments.all.isNotEmpty())
                 export.filaments.of(spool, family)?.name ?: Filaments.base(family) else null
-            items.add(Ui.Item("Tool $tool", listOfNotNull(when {
+            items.add(Ui.Item(mine.name(tool), listOfNotNull(when {
                 spool == null -> if (MyPrinter.readAt > 0) "Empty" else "Not set"
                 else -> spool.title.ifEmpty { "Loaded" } + if (spool.hex == null) ", color not set" else ""
             }, settings?.takeIf { it != spool?.title }?.let { "Prints with $it" }).joinToString("\n"),
@@ -91,8 +91,11 @@ internal class PrinterSheets(private val host: MainActivity) {
             items.add(Ui.Item("Change the address", known, icon = R.drawable.ic_settings) { address(::again) })
             items.add(Ui.Item("Forget this printer", icon = R.drawable.ic_close) { mine.forget(); host.watch.again(); changed() })
         }
-        ui.list("Spools on your printer", if (MyPrinter.readAt == 0L) null else
-            "Read at ${android.text.format.DateFormat.getTimeFormat(host).format(java.util.Date(MyPrinter.readAt))}", items)
+        val moved = mine.heads.filter { it.key != it.value }.toSortedMap().entries.joinToString(", ") { (tool, head) -> "T${tool - 1} to Tool $head" }
+        ui.list("Spools on your printer", listOfNotNull(
+            if (MyPrinter.readAt == 0L) null else "Read at ${android.text.format.DateFormat.getTimeFormat(host).format(java.util.Date(MyPrinter.readAt))}",
+            if (moved.isEmpty()) null else "The tool map on your printer sends $moved. Footsy follows it, so your colors stay right."
+        ).joinToString("\n").ifEmpty { null }, items)
     }
 
     private fun tool(tool: Int, export: CreatorExport?, family: String?, again: () -> Unit) {
@@ -110,8 +113,8 @@ internal class PrinterSheets(private val host: MainActivity) {
                 profile(export, spool, family) { save(it) } })
         for ((name, hex) in ToolChoice.BASICS + MORE) items.add(Ui.Item(name, hexes = listOf(hex), chosen = spool?.hex == hex) { save(painted(hex)) })
         items.add(Ui.Item("Enter a color code", icon = R.drawable.ic_palette) { color(tool, spool?.hex) { save(painted(it)) } })
-        if (spool != null) items.add(Ui.Item("Tool $tool is empty", icon = R.drawable.ic_close) { save(null) })
-        ui.list("What is on Tool $tool?", "Only changes what Footsy remembers. Reading the printer again replaces it.", items)
+        if (spool != null) items.add(Ui.Item("${mine.name(tool)} is empty", icon = R.drawable.ic_close) { save(null) })
+        ui.list("What is on ${mine.name(tool)}?", "Only changes what Footsy remembers. Reading the printer again replaces it.", items)
     }
 
     /** The printer knows brand and type, but not every type has a profile, and some have several. */
@@ -124,7 +127,7 @@ internal class PrinterSheets(private val host: MainActivity) {
     }
 
     fun color(tool: Int, current: String?, done: (String) -> Unit) {
-        ui.ask("Color of the spool on Tool $tool", "The code is often printed on the spool or its product page, for example #0086D6.",
+        ui.ask("Color of the spool on ${mine.name(tool)}", "The code is often printed on the spool or its product page, for example #0086D6.",
             current?.take(7) ?: "#", "#0086D6", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS, 7, "Use this color") {
             val hex = "#" + it.trim().removePrefix("#")
             if (Regex("#[0-9A-Fa-f]{6}").matches(hex)) done(hex.uppercase(java.util.Locale.ROOT))
