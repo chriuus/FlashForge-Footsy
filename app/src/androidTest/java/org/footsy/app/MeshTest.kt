@@ -10,31 +10,83 @@ import java.util.zip.ZipOutputStream
 
 // Device tests use the installed SDK's platform runner and never access a printer.
 class MeshTest : InstrumentationTestCase() {
-    fun testLargeMeshUsesPageableBuffersAndHonorsBudget() {
+    /** A closed block with a rough top of [n] by [n] squares. The left half of the top has another color. */
+    private fun rough(storage: MeshStorage, n: Int, size: Float, paint: String = "8") = RawMesh(storage).also { mesh ->
+        val m = n+1
+        for (top in listOf(true,false)) for (y in 0..n) for (x in 0..n)
+            mesh.vertex(20+size*x/n,30+size*y/n,if (top) 5+.2f*kotlin.math.sin(x*.7f)*kotlin.math.cos(y*.9f) else 0f)
+        fun quad(a: Int, b: Int, c: Int, d: Int, code: String = "") { mesh.face(a,b,c,code); mesh.face(a,c,d,code) }
+        for (y in 0 until n) for (x in 0 until n) {
+            val i = y*m+x
+            quad(i,i+1,i+m+1,i+m,if (x < n/2) paint else "")
+            quad(i+m*m+m,i+m*m+m+1,i+m*m+1,i+m*m)
+        }
+        for (i in 0 until n) {
+            quad(i+1,i,i+m*m,i+1+m*m); val j = i+n*m; quad(j,j+1,j+1+m*m,j+m*m)
+            val k = i*m; quad(k,k+m,k+m+m*m,k+m*m); val l = k+n; quad(l+m,l,l+m*m,l+m+m*m)
+        }
+    }
+
+    fun testLargeMeshUsesPageableBuffers() {
         val cache = instrumentation.targetContext.cacheDir
-        if (cache.usableSpace < (640L shl 20)) return
+        if (cache.usableSpace < (900L shl 20)) return
         val directory = java.nio.file.Files.createTempDirectory(cache.toPath(),"large-").toFile()
         try {
             val storage = MeshStorage(directory)
-            val count = storage.plateLimit
-            val source = RawMesh(storage)
-            source.vertex(0f,0f,0f)
-            source.vertex(10f,0f,0f)
-            source.vertex(0f,10f,0f)
-            repeat(count) { source.face(0,1,2,"") }
-            assertTrue(runCatching {
-                source.build(emptyList(),0f,0f,1,1,count-1,false)
-            }.exceptionOrNull() is PreviewLimit)
-            val mesh = source.build(emptyList(),0f,0f,1,1,count,false)
-            assertEquals(count,mesh.sourceFaces)
-            assertEquals(24*count,mesh.data.capacity())
-            assertEquals(1,mesh.data.getShort(mesh.data.capacity()-2).toInt())
+            val source = rough(storage,1000,200f)
+            val count = 1000*1000*4+1000*8
+            assertEquals(count,source.triangles)
+            fun build(budget: Int): Mesh {
+                val began = android.os.SystemClock.uptimeMillis()
+                val mesh = source.build(emptyList(),0f,0f,1,2,budget,false)
+                instrumentation.sendStatus(2,android.os.Bundle().apply { putString("stream",
+                    "\n$count triangles, room for $budget: ${mesh.data.capacity()/24} with ${mesh.coarse} mm in ${android.os.SystemClock.uptimeMillis()-began} ms") })
+                return mesh
+            }
+            val all = build(count)
+            assertEquals(24*count,all.data.capacity())
+            assertEquals(0f,all.coarse)
+            for (budget in listOf(count-1,1_500_000,100_000,2_000)) {
+                val less = build(budget)
+                assertTrue(less.data.capacity() in 24*budget/4..24*budget)
+                assertTrue(less.coarse > 0)
+                assertEquals(count,less.sourceFaces)
+                assertEquals(all.bounds,less.bounds)
+                assertEquals(setOf(1,2),less.colors)
+            }
             assertTrue(directory.listFiles()!!.isEmpty())
-            instrumentation.sendStatus(2,android.os.Bundle().apply {
-                putString("stream","Preview stress test: $count triangles\n")
-            })
         } finally {
             check(directory.deleteRecursively())
+        }
+    }
+
+    fun testASimplerShapeStaysClosedAndInPlace() {
+        // Paint that splits every triangle again, on half of the top.
+        val source = rough(MeshStorage(null),60,30f,"480C2")
+        val exact = source.build(emptyList(),0f,0f,1,3,100_000)
+        assertEquals(source.triangles,exact.data.capacity()/24)
+        val mesh = source.build(emptyList(),0f,0f,1,3,4_000)
+        val count = mesh.data.capacity()/24
+        assertTrue("$count",count in 1_000..4_000)
+        assertEquals(exact.colors,mesh.colors)
+        val points = (0 until exact.data.capacity()/8).map { exact.data.getLong(it*8) shl 16 }.toSet()
+        val edges = HashMap<Pair<Long,Long>,Int>()
+        var painted = 0
+        for (t in 0 until count) {
+            val v = (0..2).map { mesh.data.getLong((t*3+it)*8) }
+            if ((v[0] ushr 48).toInt() != 1) painted++
+            // Every point is a real one of the file, and no triangle is flat.
+            val p = v.map { it shl 16 }
+            assertTrue(points.containsAll(p) && p.toSet().size == 3)
+            for (i in 0..2) { val a = p[i]; val b = p[(i+1)%3]; edges.merge(minOf(a,b) to maxOf(a,b),1,Int::plus) }
+        }
+        assertTrue("$painted of $count",painted in count/8..count/2)
+        assertTrue(edges.values.all { it%2 == 0 })
+        // The outline at any angle is never smaller than the real one.
+        val real = Placement(listOf(exact),exact.bounds); val simple = Placement(listOf(mesh),mesh.bounds)
+        for (angle in listOf(0f,17f,45f,200f)) {
+            val a = real.turned(angle); val b = simple.turned(angle)
+            assertTrue(b.l <= a.l+.02f && b.b <= a.b+.02f && b.r >= a.r-.02f && b.t >= a.t-.02f && b.r-b.l < a.r-a.l+4*mesh.coarse)
         }
     }
 
@@ -162,10 +214,15 @@ class MeshTest : InstrumentationTestCase() {
     }
 
     fun testBadPaintAndBudget() {
-        for (code in listOf("F","C","44","FC","43","1C","481")) {
-            try { decode(code,3,1); fail("Expected rejection") }
+        for (code in listOf("F","C","44","FC","43","1C")) {
+            try { decode(code,3); fail("Expected rejection") }
             catch (_: IllegalArgumentException) {}
         }
+        // A color that is not in the file, and more triangles than there is room for.
+        try { decode("EFC",31); fail("Expected rejection") } catch (_: IllegalArgumentException) {}
+        val small = decode("481",3,1)
+        assertEquals(24,small.data.capacity())
+        assertEquals(decode("481",3).colors,small.colors)
     }
 
     fun testAssemblyAndPlateOrigins() {

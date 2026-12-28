@@ -28,6 +28,8 @@ internal object CreatorArchive {
     private val editing = setOf("mesh_stat","text_info","slic3rpe:text","slic3rpe:shape")
     private val subtypes = setOf("normal_part","negative_part","modifier_part","support_enforcer","support_blocker")
     private val paintKeys = setOf("paint_supports","paint_seam","paint_fuzzy_skin")
+    private val axes = arrayOf("x","y","z")
+    private val corners = arrayOf("v1","v2","v3")
     private val identifiers = setOf("object_id","instance_id","identify_id","plater_id")
     data class Result(val file: File, val physical: Int, val mixes: Int, val notes: Set<String>,
                       val rows: Int)
@@ -136,7 +138,9 @@ internal object CreatorArchive {
         val output = File.createTempFile("converted-", ".3mf", job)
         try {
             ZipOutputStream(output.outputStream().buffered()).use { dest ->
-                val writer = dest.writer().buffered(65536)
+                // A detailed model is hundreds of megabytes of text. The copy is private, so speed counts more than size.
+                if (zip.entries().asSequence().sumOf { it.size } > 64L shl 20) dest.setLevel(java.util.zip.Deflater.BEST_SPEED)
+                val writer = Plain(dest)
                 fun entry(name: String, write: () -> Unit) {
                     dest.putNextEntry(ZipEntry(name))
                     write()
@@ -150,8 +154,8 @@ internal object CreatorArchive {
                     require(part.size in 1..budget)
                     budget -= part.size
                     writer.write(HEADER)
-                    ModelArchive.parseCheckedXml(zip, part, CleanXml(writer, name == META, name == ROOT,
-                        plan, paths, notes, name, index.numbers))
+                    val clean = CleanXml(writer, name == META, name == ROOT, plan, paths, notes, name, index.numbers)
+                    if (name == META) ModelArchive.parseCheckedXml(zip, part, clean) else ModelArchive.parseModel(zip, part, clean)
                 }
                 xml(ROOT)
                 val done = mutableSetOf<String>()
@@ -192,7 +196,7 @@ internal object CreatorArchive {
         it.forEach(::number)
     }.joinToString(" ")
 
-    private class CleanXml(private val sink: Writer, val meta: Boolean, val root: Boolean,
+    private class CleanXml(private val sink: Plain, val meta: Boolean, val root: Boolean,
                            val plan: CreatorPlan, val paths: MutableSet<String>,
                            val notes: MutableSet<String>, val file: String, private var numbers: Int) : DefaultHandler() {
         private val selection = requireNotNull(plan.selection)
@@ -246,6 +250,7 @@ internal object CreatorArchive {
         override fun startElement(uri: String?, local: String?, q: String, a: Attributes) {
             require(++depth <= 64 && a.length <= 96)
             if (skipping > 0) return
+            if (!meta && (q == "vertex" || q == "triangle")) return point(q,a as ModelXml.Fields)
             if (meta && q == "plate") plate++
             if (!selected(selection,q,a)) {
                 skipping = depth
@@ -304,28 +309,6 @@ internal object CreatorArchive {
                         placing = vector(a.getValue("transform") ?: PLAIN,12)
                     }
                 }
-                "vertex" -> {
-                    attr("x",number(a.getValue("x")))
-                    attr("y",number(a.getValue("y")))
-                    attr("z",number(a.getValue("z")))
-                }
-                "triangle" -> {
-                    id(a,"v1"); id(a,"v2"); id(a,"v3")
-                    for (i in 0 until a.length) {
-                        val key = a.getQName(i)
-                        val v = a.getValue(i)
-                        when (key) {
-                            // Only the auto-orient button of the desktop slicers reads face_property.
-                            "v1","v2","v3","face_property" -> Unit
-                            "paint_color","slic3rpe:mmu_segmentation" -> attr("paint_color", plan.paint(v))
-                            in paintKeys -> {
-                                require(v.length <= 65536 && v.all { it.digitToIntOrNull(16) != null })
-                                attr(key,v)
-                            }
-                            else -> error("Unsupported triangle attribute")
-                        }
-                    }
-                }
                 else -> error("Unsupported geometry element")
             }
             w.write(">")
@@ -337,6 +320,45 @@ internal object CreatorArchive {
                 field("filament_map_mode","Manual")
                 field("filament_maps",plan.tools.joinToString(" "))
             }
+        }
+        /** Short paint repeats a lot. */
+        private val painted = HashMap<String,String>()
+        /** Points and triangles are nearly the whole file, so their checked digits are copied as they are. */
+        private fun point(q: String, a: ModelXml.Fields) {
+            if (q == "vertex") {
+                sink.write("<vertex")
+                for (key in axes) {
+                    val i = a.required(key)
+                    require(a.size(i) in 1..32 && a.decimal(i) && a.double(i) in -1e6..1e6)
+                    sink.write(if (key === axes[0]) " x=\"" else if (key === axes[1]) " y=\"" else " z=\"")
+                    a.copy(i,sink)
+                    sink.write("\"")
+                }
+            } else {
+                sink.write("<triangle")
+                for (key in corners) {
+                    val i = a.required(key)
+                    require(a.size(i) in 1..9 && a.digits(i))
+                    sink.write(if (key === corners[0]) " v1=\"" else if (key === corners[1]) " v2=\"" else " v3=\"")
+                    a.copy(i,sink)
+                    sink.write("\"")
+                }
+                for (i in 0 until a.length) when (val key = a.getQName(i)) {
+                    // Only the auto-orient button of the desktop slicers reads face_property.
+                    "v1","v2","v3","face_property" -> Unit
+                    "paint_color","slic3rpe:mmu_segmentation" -> {
+                        val v = a.getValue(i)
+                        attr("paint_color",if (v.length <= 4) painted.getOrPut(v) { plan.paint(v) } else plan.paint(v))
+                    }
+                    in paintKeys -> {
+                        val v = a.getValue(i)
+                        require(v.length <= 65536 && v.all { it.digitToIntOrNull(16) != null })
+                        attr(key,v)
+                    }
+                    else -> error("Unsupported triangle attribute")
+                }
+            }
+            sink.write("/>")
         }
         private fun field(key: String, value: String) {
             w.write("<metadata")
@@ -393,7 +415,7 @@ internal object CreatorArchive {
                 }
             }
             if (meta && q == "part") modifier = false
-            if (q != "metadata") w.write("</$q>")
+            if (q != "metadata" && (meta || q != "vertex" && q != "triangle")) w.write("</$q>")
             placing?.let { from ->
                 // Copies are more build items of the same object, right after the first one.
                 val obj = requireNotNull(objectId)

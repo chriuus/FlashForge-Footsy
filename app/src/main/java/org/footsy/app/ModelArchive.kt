@@ -35,10 +35,9 @@ internal class ModelArchive(private val zip: ZipFile, private val layout: Layout
     private var vertices = 0
     private var faces = 0
     private var nibbles = 0
-    private var leaves = 10_000_000
     private var topologyBudget = 32 * 1024 * 1024
     private var references = 0
-    private var transformedVertices = 0
+    private var transformedVertices = 0L
     private var traversals = 0
 
     fun load(): List<Plate> {
@@ -49,8 +48,7 @@ internal class ModelArchive(private val zip: ZipFile, private val layout: Layout
         if (zip.getEntry(META) != null) xml(META)
         xml(ROOT)
         require(items.isNotEmpty() && items.size <= 128)
-        val groups = sortedMapOf<Int,MutableList<Placement>>()
-        val perPlate = mutableMapOf<Int,Int>()
+        val waiting = mutableListOf<Waiting>()
         val columns = ceil(sqrt(max(1,plates).toDouble())).toInt()
         for ((item, instance, on) in items) {
             val id = item.key.id
@@ -63,7 +61,7 @@ internal class ModelArchive(private val zip: ZipFile, private val layout: Layout
             val needed = mutableMapOf<String,MutableSet<Int>>()
             val x = PlateSelection.originX(plate,columns,layout).toFloat()
             val y = PlateSelection.originY(plate,columns,layout).toFloat()
-            val parts = mutableListOf<Mesh>()
+            val parts = mutableListOf<Shape>()
             fun follow(link: Link, parents: List<Transform>) {
                 require(++traversals <= 1024 && parents.size < 16)
                 val k = link.key
@@ -76,15 +74,9 @@ internal class ModelArchive(private val zip: ZipFile, private val layout: Layout
                     if ((id to k.id) in skip) return
                     require(resource.links.isEmpty())
                     transformedVertices += mesh.vertexCount
-                    if (transformedVertices > 6_000_000) throw PreviewLimit("Too many repeated vertices in this project.")
+                    if (transformedVertices > 24_000_000) throw PreviewLimit("This project repeats detailed models too often for Footsy to show.")
                     val base = bases[id to k.id] ?: bases[id to 0] ?: 1
-                    val keep = mesh.topologyBytes <= topologyBudget && mesh.canSection
-                    if (keep) topologyBudget -= mesh.topologyBytes
-                    val available = min(leaves,perPlate[plate] ?: storage.plateLimit)
-                    val part = mesh.build(chain,x,y,base,colors,available,keep)
-                    perPlate[plate] = available - part.data.capacity()/24
-                    leaves -= part.data.capacity()/24
-                    parts.add(part)
+                    parts.add(Shape(mesh,chain,base))
                 } else {
                     require(resource.links.isNotEmpty())
                     resource.links.forEach { follow(it, chain) }
@@ -92,9 +84,20 @@ internal class ModelArchive(private val zip: ZipFile, private val layout: Layout
             }
             follow(item,emptyList())
             require(parts.isNotEmpty())
+            waiting.add(Waiting(plate,parts,Source(id,instance,needed),on,x,y))
+        }
+        val groups = sortedMapOf<Int,MutableList<Placement>>()
+        val room = room(waiting)
+        for (item in waiting) {
+            val parts = item.shapes.map { shape ->
+                val mesh = shape.mesh
+                val keep = mesh.topologyBytes <= topologyBudget && mesh.canSection
+                if (keep) topologyBudget -= mesh.topologyBytes
+                mesh.build(shape.chain,item.x,item.y,shape.base,colors,room.getValue(shape),keep)
+            }
             val bounds = Bounds(parts.minOf { it.bounds.l },parts.minOf { it.bounds.b },
                 parts.maxOf { it.bounds.r },parts.maxOf { it.bounds.t },parts.maxOf { it.bounds.height })
-            groups.getOrPut(plate) { mutableListOf() }.add(Placement(parts,bounds,false,Source(id,instance,needed),on))
+            groups.getOrPut(item.plate) { mutableListOf() }.add(Placement(parts,bounds,false,item.source,item.on))
         }
         require(groups.isNotEmpty())
         return groups.map { (number,objects) ->
@@ -103,17 +106,52 @@ internal class ModelArchive(private val zip: ZipFile, private val layout: Layout
         }
     }
 
+    private class Shape(val mesh: RawMesh, val chain: List<Transform>, val base: Int)
+    private class Waiting(val plate: Int, val shapes: List<Shape>, val source: Source, val on: Boolean, val x: Float, val y: Float)
+
+    /**
+     * How many triangles every shape may use on screen. Usually all it has. When a plate has more than the phone can
+     * show, its most detailed shapes are drawn a little simpler. Orca always gets every triangle of the file.
+     */
+    private fun room(waiting: List<Waiting>): Map<Shape,Int> {
+        val out = java.util.IdentityHashMap<Shape,Int>()
+        val plates = waiting.groupBy { it.plate }.values.map { list -> list.flatMap { it.shapes } }
+        val most = plates.map { shapes -> min(shapes.sumOf { it.mesh.triangles.toLong() },storage.plateLimit.toLong()) }
+        val share = min(1.0,ALL/most.sum().toDouble())
+        plates.forEachIndexed { i,shapes ->
+            var left = (most[i]*share).toLong()
+            // Simple shapes first. They keep every triangle, and the rest is for the detailed ones.
+            shapes.sortedBy { it.mesh.triangles }.forEachIndexed { n,shape ->
+                val part = left/(shapes.size-n)
+                val need = shape.mesh.triangles
+                out[shape] = if (need <= part) need else min(part,SIMPLE.toLong()).toInt().coerceAtLeast(LEAST)
+                left -= out.getValue(shape)
+            }
+        }
+        return out
+    }
+
     private fun xml(file: String) {
         require(read.add(file) && read.size <= 130)
         val entry = requireNotNull(zip.getEntry(file))
-        if (entry.size > bytesLeft) throw PreviewLimit("Uncompressed model data exceeds 512 MiB.")
+        if (entry.size > bytesLeft) throw PreviewLimit("This project is too large for Footsy to open.")
         require(entry.size > 0 && (file != META || entry.size <= 4_194_304))
         bytesLeft -= entry.size
-        parseCheckedXml(zip, entry, Handler(file))
+        if (file == META) parseCheckedXml(zip, entry, Handler(file)) else parseModel(zip, entry, Handler(file))
     }
 
     companion object {
-        const val MAX_XML = 512L shl 20
+        const val MAX_XML = 768L shl 20
+        /** Triangles on screen for the whole project, for one simplified shape, and the least that still shows something. */
+        private const val ALL = 10_000_000
+        private const val SIMPLE = 1_500_000
+        private const val LEAST = 2_000
+        /** The largest numbers that fit the buffers of [MeshStorage]. */
+        const val POINTS = 8_000_000
+        const val FACES = 8_000_000
+        const val PAINT = 32_000_000
+        internal fun parseModel(zip: ZipFile, entry: java.util.zip.ZipEntry, handler: DefaultHandler) =
+            zip.getInputStream(entry).use { ModelXml(it, handler, entry.size, entry.crc).read() }
         internal fun parseCheckedXml(zip: ZipFile, entry: java.util.zip.ZipEntry, handler: DefaultHandler) {
             val crc = CRC32()
             var left = entry.size
@@ -207,17 +245,20 @@ internal class ModelArchive(private val zip: ZipFile, private val layout: Layout
                     resource.mesh = mesh
                 }
                 "vertex" -> {
-                    if (++vertices > 3_500_000) throw PreviewLimit("Project exceeds 3.5 million vertices.")
-                    requireNotNull(mesh).vertex(a.getValue("x").toFloat(), a.getValue("y").toFloat(),
-                        a.getValue("z").toFloat())
+                    if (++vertices > POINTS) throw PreviewLimit("This project has more than 8 million points, too many for Footsy.")
+                    a as ModelXml.Fields
+                    requireNotNull(mesh).vertex(a.float("x"),a.float("y"),a.float("z"))
                 }
                 "triangle" -> {
-                    if (++faces > 6_000_000) throw PreviewLimit("Project exceeds 6 million source triangles.")
-                    val code = a.getValue("paint_color") ?: a.getValue("slic3rpe:mmu_segmentation") ?: ""
-                    nibbles += code.length
-                    require(code.length <= 65536 && nibbles <= 16_000_000)
-                    requireNotNull(mesh).face(a.getValue("v1").toInt(),a.getValue("v2").toInt(),
-                        a.getValue("v3").toInt(),code)
+                    if (++faces > FACES) throw PreviewLimit("This project has more than 8 million triangles, too many for Footsy.")
+                    a as ModelXml.Fields
+                    var code = a.getIndex("paint_color")
+                    if (code < 0) code = a.getIndex("slic3rpe:mmu_segmentation")
+                    val size = if (code < 0) 0 else a.size(code)
+                    nibbles += size
+                    require(size <= 65536)
+                    if (nibbles > PAINT) throw PreviewLimit("The painting in this project is too detailed for Footsy.")
+                    requireNotNull(mesh).face(a.int("v1"),a.int("v2"),a.int("v3"),a,code,size)
                 }
             }
         }

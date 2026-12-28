@@ -30,7 +30,8 @@ internal class Footprint(objects: List<Placement>) {
                         val px = v[k * 4] / 64f; val py = v[k * 4 + 1] / 64f
                         x[k] = pose.x(px, py); y[k] = pose.y(px, py)
                     }
-                    mark(minOf(x[0], x[1], x[2]), minOf(y[0], y[1], y[2]), maxOf(x[0], x[1], x[2]), maxOf(y[0], y[1], y[2]))
+                    mark(minOf(x[0], x[1], x[2]) - mesh.coarse, minOf(y[0], y[1], y[2]) - mesh.coarse,
+                        maxOf(x[0], x[1], x[2]) + mesh.coarse, maxOf(y[0], y[1], y[2]) + mesh.coarse)
                 }
             }
         }

@@ -62,6 +62,10 @@ class CreatorExportTest : InstrumentationTestCase() {
             val began = android.os.SystemClock.uptimeMillis()
             val said = runCatching {
                 val (project, export) = CreatorExport.inspect(context,android.net.Uri.fromFile(file))
+                val opened = android.os.SystemClock.uptimeMillis() - began
+                val drawn = project.plates.flatMap { it.objects }.flatMap { it.parts }
+                instrumentation.sendStatus(2,android.os.Bundle().apply { putString("stream",
+                    "\n${file.name} opened in $opened ms, shows ${drawn.sumOf { it.data.capacity()/24 }} of ${drawn.sumOf { it.sourceFaces }} triangles") })
                 // Without plates there is nothing to prepare. Read them again to see why.
                 if (export == null) ZipFile(file).use { zip ->
                     val text = zip.getInputStream(zip.getEntry("Metadata/project_settings.config")).reader().readText()

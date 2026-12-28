@@ -116,7 +116,9 @@ data class Bounds(val l: Float, val b: Float, val r: Float, val t: Float, val he
 
 // GPU cache keys must never hash or compare the contents of the vertex buffer.
 class Mesh(val data: ByteBuffer, val bounds: Bounds, val colors: Set<Int>, val sourceFaces: Int,
-           val floor: Float = 0f, val topology: Topology? = null)
+           val floor: Float = 0f, val topology: Topology? = null,
+           /** How far a point can be from where the file has it. 0 unless the shape was too detailed for the screen. */
+           val coarse: Float = 0f)
 
 class Topology(private val points: ByteBuffer, private val faces: ByteBuffer) {
     internal fun walls(z: Float, offsets: FloatArray, lines: ByteBuffer, stats: IntArray) =
@@ -196,6 +198,8 @@ internal class Form(private val parts: List<Mesh>, private val initial: Bounds) 
             val u = c*px - s*py; val v = s*px + c*py
             l = min(l,u); r = max(r,u); b = min(b,v); t = max(t,v)
         }
+        val spare = (parts.maxOfOrNull { it.coarse } ?: 0f)*size
+        l -= spare; r += spare; b -= spare; t += spare
         return Bounds((x+l).toFloat(),(y+b).toFloat(),(x+r).toFloat(),(y+t).toFloat(),initial.height*size)
     }
 }
@@ -432,8 +436,13 @@ internal class Transform(raw: String?) {
 
 internal object Geometry {
     init { System.loadLibrary("footsy") }
+    /** How many triangles the painted faces are split into. */
+    external fun count(faces: ByteBuffer, paint: ByteBuffer): Int
+    /** Surface in square millimeters. */
+    external fun area(xyz: ByteBuffer, faces: ByteBuffer): Float
+    /** Writes at most [limit] triangles. Points in the same cube of [cell] mm become one. 0 keeps all of them. */
     external fun expand(xyz: ByteBuffer, faces: ByteBuffer, paint: ByteBuffer, base: Int,
-                        usage: IntArray, limit: Int, destination: ByteBuffer?): Int
+                        usage: IntArray, limit: Int, cell: Float, destination: ByteBuffer): Int
     external fun section(input: ByteBuffer, height: Float, lines: ByteBuffer): Int
     external fun wallPaths(points: ByteBuffer, faces: ByteBuffer, height: Float, offsets: FloatArray,
                            lines: ByteBuffer, stats: IntArray): Int
@@ -457,17 +466,33 @@ internal class RawMesh(private val storage: MeshStorage = MeshStorage(null)) {
         if (vertices.remaining() < 12) vertices = grow(vertices,12)
         vertices.putFloat(x).putFloat(y).putFloat(z)
     }
-    fun face(a: Int, b: Int, c: Int, code: String) {
+    private fun face(a: Int, b: Int, c: Int) {
         if (faces.remaining() < 16) faces = grow(faces,16)
+        faces.putInt(a).putInt(b).putInt(c).putInt(paint.position())
+    }
+    fun face(a: Int, b: Int, c: Int, code: String) {
         if (paint.remaining() < code.length) paint = grow(paint,code.length)
         for (digit in code) paint.put(digit.digitToInt(16).toByte())
-        faces.putInt(a).putInt(b).putInt(c).putInt(paint.position())
+        face(a,b,c)
+    }
+    /** The paint is attribute [at] of [from], with [size] digits. */
+    fun face(a: Int, b: Int, c: Int, from: ModelXml.Fields, at: Int, size: Int) {
+        if (paint.remaining() < size) paint = grow(paint,size)
+        for (i in 0 until size) paint.put(from.digit(at,i).toByte())
+        face(a,b,c)
     }
     private fun written(buf: ByteBuffer): ByteBuffer {
         val view = buf.duplicate()
         view.flip()
         return view.slice().order(ByteOrder.nativeOrder())
     }
+    /** Every triangle after splitting the painted ones. */
+    val triangles by lazy {
+        require(vertexCount > 0 && faces.position() > 0)
+        Geometry.count(written(faces),written(paint)).also { require(it > 0) }
+    }
+
+    /** At most [budget] triangles. With more in the file, close points become one. */
     fun build(chain: List<Transform>, x: Float, y: Float, base: Int, count: Int, budget: Int,
               keepTopology: Boolean = true): Mesh {
         require(vertexCount > 0 && faces.position() > 0)
@@ -487,13 +512,28 @@ internal class RawMesh(private val storage: MeshStorage = MeshStorage(null)) {
         val used = IntArray(count+1)
         val ids = written(faces)
         val codes = written(paint)
-        if (ids.capacity()/16 > budget) throw PreviewLimit("This model is too detailed for Footsy to show on this phone. If the page has another print file, try that one.")
-        val n = Geometry.expand(xyz,ids,codes,base,used,budget,null)
-        if (n == -2) throw PreviewLimit("The painting on this model is too detailed for Footsy to show on this phone. If the page has another print file, try that one.")
+        var cell = 0f
+        var data = storage.allocate(min(triangles,budget)*24)
+        var n = if (triangles <= budget) Geometry.expand(xyz,ids,codes,base,used,budget,0f,data) else {
+            // About two triangles for every square of the surface. Curved and rough surfaces need a few tries.
+            cell = sqrt(2*Geometry.area(xyz,ids)/budget).coerceIn(.03f,8f)
+            var n = -2
+            while (n == -2 && cell < 16f) {
+                n = Geometry.expand(xyz,ids,codes,base,used,budget,cell,data)
+                if (n == -2) cell *= 1.2f
+            }
+            n
+        }
+        if (n == -2) throw PreviewLimit("This model is too detailed for Footsy to show on this phone. If the page has another print file, try that one.")
+        // Smaller than one cube. A single point keeps its place in the list of shapes.
+        if (n == 0) { for (at in 6 until 24 step 8) data.putShort(at,base.toShort()); n = 1 }
         require(n in 1..budget)
-        val data = storage.allocate(n*24)
-        require(Geometry.expand(xyz,ids,codes,base,used,n,data) == n)
+        if (n*24 < data.capacity()) {
+            // Everything that reads the mesh goes by the size of the buffer.
+            data.limit(n*24)
+            data = data.slice().order(ByteOrder.nativeOrder())
+        }
         return Mesh(data, Bounds(l,b,r,t,h), used.indices.filter { used[it]!=0 }.toSet(), ids.capacity()/16,floor,
-            if (keepTopology) Topology(xyz,ids) else null)
+            if (keepTopology) Topology(xyz,ids) else null,cell)
     }
 }
