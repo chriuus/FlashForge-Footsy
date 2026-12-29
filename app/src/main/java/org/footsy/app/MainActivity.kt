@@ -212,14 +212,17 @@ class MainActivity : Activity() {
         layers = null
         val screen = shop ?: ShopScreen(this, pages).also { shop = it }
         screen.resume()
-        cover(screen) { if (!screen.back()) closeShop() }
+        cover(tabs(screen)) { if (!screen.back()) showDevice() }
     }
-    internal fun closeShop() {
-        download?.cancel()
-        download = null
+    /** The website waits in the background, so the way back leads to the same spot. A download goes on. */
+    internal fun showDevice() {
         shopped = false
         goHome()
     }
+    /** The two main screens, with a bar to switch between them. */
+    private fun tabs(screen: View) = TabScreen(ui, screen, listOf(
+        TabScreen.Tab("MakerWorld", R.drawable.ic_cube, at == At.SHOP) { if (at != At.SHOP) showShop() },
+        TabScreen.Tab("Device", R.drawable.ic_printer, at == At.HOME) { if (at != At.HOME) showDevice() }))
     /** Remembers the page and gives back the memory of the website. */
     private fun putShopAway() {
         val screen = shop ?: return
@@ -236,15 +239,15 @@ class MainActivity : Activity() {
 
     internal fun goHome() {
         at = At.HOME
-        putShopAway()
+        shop?.pause()
         layers = null
         home = HomeScreen(this)
-        cover(home!!, null)
+        cover(tabs(home!!), null)
     }
 
     internal fun showCamera() {
         at = At.CAMERA
-        putShopAway()
+        shop?.pause()
         home = null
         layers = null
         cover(CameraScreen(this), ::goHome)
@@ -317,6 +320,11 @@ class MainActivity : Activity() {
         layers?.view?.onPause()
         shop?.pause()
         super.onPause()
+    }
+    /** The website is the first thing to go when Android runs short of memory. */
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level != TRIM_MEMORY_UI_HIDDEN && at != At.SHOP) putShopAway()
     }
     override fun onDestroy() {
         worker.shutdownNow()

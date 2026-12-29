@@ -48,6 +48,7 @@ class ShopScreenTest : InstrumentationTestCase() {
                     out.write("HTTP/1.1 $code X\r\nConnection: close\r\nContent-Type: $type\r\nContent-Length: $size\r\n$more\r\n".toByteArray() + body)
                 when (path.substringAfter('/').substringBefore('?')) {
                     "1101226.3mf", "real.3mf" -> say(200, "application/octet-stream", model)
+                    "later.3mf" -> { Thread.sleep(1500); say(200, "application/octet-stream", model) }
                     "moved.3mf" -> say(302, "text/plain", ByteArray(0), more = "Location: https://other.example/real.3mf\r\n")
                     "plain.3mf" -> say(302, "text/plain", ByteArray(0), more = "Location: http://other.example/real.3mf\r\n")
                     "login.3mf" -> say(200, "text/html", "<html>Sign in".toByteArray())
@@ -125,6 +126,26 @@ class ShopScreenTest : InstrumentationTestCase() {
             // Back from the model leads to the page it came from.
             back()
 
+            // The other tab and back shows the same page, without loading it again.
+            val same = web
+            fun tab(name: String) = main { views(screen.window.decorView).single { it.isShown && it.contentDescription == name }.performClick() }
+            tab("Device")
+            assertTrue(shows("Open a model"))
+            tab("MakerWorld")
+            assertSame(same, web)
+            assertTrue(web.isShown)
+
+            // A download that ends on the other tab doesn't cover the printer. It opens on the way back.
+            click("$files/later.3mf")
+            wait("later") { shows("Getting") }
+            tab("Device")
+            wait("arrived") { screen.download?.result != null }
+            SystemClock.sleep(300)
+            assertTrue(shows("Open a model"))
+            tab("MakerWorld")
+            opened("later")
+            back()
+
             // The link for desktop slicers, and a file that moved to another server.
             seen.clear()
             click("bambustudio://open?file=" + java.net.URLEncoder.encode("$files/moved.3mf?k=1&name=Green_frog.3mf", "UTF-8"), null)
@@ -156,7 +177,7 @@ class ShopScreenTest : InstrumentationTestCase() {
             ShopDownload.connect = connect
             server.close()
             for (url in listOf("https://makerworld.com/", "$files/")) cookies.setCookie(url, "footsytest=; Max-Age=0")
-            main { screen.closeShop() }
+            main { screen.showDevice() }
             screen.recents.list().filter { it.id !in before }.forEach { it.remove() }
             screen.finish()
         }

@@ -19,7 +19,7 @@ Footsy is an Android app for Flashforge Creator 5 owners who run [OpenCreator](h
 
 ## What it does
 
-- **MakerWorld inside the app.** Download a 3MF and it opens on the plate. Other Bambu Studio and OrcaSlicer 3MF files work too.
+- **MakerWorld inside the app.** Switch between MakerWorld and your printer at the bottom of the screen. Download a 3MF and it opens on the plate. Other Bambu Studio and OrcaSlicer 3MF files work too.
 - **Matches your spools.** Footsy reads what is loaded on the printer and puts each color on the right toolhead.
 - **More than four colors.** Extra colors are mixed from your spools or combined with a similar one. You see the result before you slice.
 - **Slices on the phone with OrcaSlicer.** Choose quality, infill, walls, supports and brim, then look through the real layers.
@@ -47,7 +47,7 @@ You do **not** need Fluidd, Bambu Studio, OrcaSlicer on a PC, or a server at hom
 
 1. Set the color and material of each spool on the printer's screen.
 2. Tap **Connect** in Footsy and enter the printer's IP address.
-3. Tap **Find models on MakerWorld**, or **Open a model** for a file on your phone.
+3. Tap **MakerWorld** at the bottom to find a model, or **Open a model** for a file on your phone.
 4. Check the spools, then tap **Slice**.
 5. Tap **Send to printer**, then **Start print**. Footsy asks you to confirm that the bed is empty.
 
@@ -69,6 +69,8 @@ Footsy has no ads, tracking or account of its own. It talks only to your printer
 ## Help and development
 
 Found a problem? [Open an issue](https://github.com/chriuus/FlashForge-Footsy/issues) with your phone model, Android version and OpenCreator version. Leave out addresses, serial numbers and private models.
+
+Footsy is a hobby project, shared as it is. There is no promise of support, and not every issue or suggested change will get an answer or a review. You are welcome to make your own version under the license below.
 
 To build or change Footsy, see the [developer guide](docs/dev/README.md) and [contributing](CONTRIBUTING.md).
 

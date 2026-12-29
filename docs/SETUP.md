@@ -24,7 +24,7 @@ Footsy uses what OpenCreator already includes. You don't need to install anythin
 
 ## 3. MakerWorld
 
-Tap **Find models on MakerWorld** and sign in with your email address and password. Google and Facebook sign-in don't work inside other apps. On a model page, tap the arrow next to the green button and choose **Download 3MF**.
+Tap **MakerWorld** at the bottom of the screen and sign in with your email address and password. Google and Facebook sign-in don't work inside other apps. On a model page, tap the arrow next to the green button and choose **Download 3MF**.
 
 You can also download in your browser and open the file with Footsy.
 

@@ -28,7 +28,7 @@ internal class ShopScreen(private val host: MainActivity, state: Bundle?) : Line
     private val ui = host.ui
     private val look = ui.look
     private val stage = FrameLayout(host)
-    private val address = ui.text("", 13, look.soft).apply { maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END }
+    private val address = ui.text("", 14, look.soft, 500).apply { maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END }
     private val progress = ui.bar()
     private val card = ui.column()
     private val failed = ui.column()
@@ -39,14 +39,10 @@ internal class ShopScreen(private val host: MainActivity, state: Bundle?) : Line
         orientation = VERTICAL
         setBackgroundColor(look.surface)
         add(ui.row().apply {
-            setPadding(ui.dp(8), ui.dp(4), ui.dp(8), ui.dp(4))
-            addView(ui.round(R.drawable.ic_close, "Close MakerWorld") { host.closeShop() }, ui.dp(48), ui.dp(48))
-            fill(ui.column().apply {
-                add(ui.text("MakerWorld", 17, look.ink, 700))
-                add(address)
-            }, 8)
-            addView(ui.round(R.drawable.ic_refresh, "Reload") { reload() }, ui.dp(48), ui.dp(48))
-            addView(ui.round(R.drawable.ic_more, "More") { menu() }, ui.dp(48), ui.dp(48))
+            setPadding(ui.dp(16), 0, ui.dp(4), 0)
+            fill(address)
+            addView(ui.round(R.drawable.ic_refresh, "Reload") { reload() }, ui.dp(48), ui.dp(44))
+            addView(ui.round(R.drawable.ic_more, "More") { menu() }, ui.dp(48), ui.dp(44))
         })
         add(progress, 0, ui.dp(3))
         addView(stage, LayoutParams(-1, 0, 1f))
@@ -202,7 +198,8 @@ internal class ShopScreen(private val host: MainActivity, state: Bundle?) : Line
             val percent = load.percent
             bar.isIndeterminate = percent == null
             if (percent != null) bar.progress = percent
-            load.result?.let { result ->
+            // Never opens over the printer's controls. It waits until this screen is back.
+            if (isAttachedToWindow) load.result?.let { result ->
                 finish()
                 result.onSuccess(host::openFromShop).onFailure { ui.tell("The download didn’t work", (it as? ShopDownload.Problem)?.message
                     ?: if (it.message.orEmpty().contains("128 MiB")) "This file is larger than 128 MiB, the most Footsy can open." else "Check your connection and storage, then tap the download again.") }
@@ -219,6 +216,11 @@ internal class ShopScreen(private val host: MainActivity, state: Bundle?) : Line
     }
 
     // ---- Life ----
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        post { host.download?.changed?.invoke() }
+    }
 
     /** Goes back inside the site first. */
     fun back(): Boolean {
