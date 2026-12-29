@@ -2,7 +2,7 @@
 
 Only steps 1 and 2 are needed to print. The rest is optional.
 
-There is no ready-made app to download yet. Until then, build it with the [developer guide](dev/README.md).
+There is no public download yet. Until then, build the app with the [developer guide](dev/README.md).
 
 ## 1. Printer
 
@@ -15,9 +15,10 @@ Footsy uses what OpenCreator already includes. You don't need to install anythin
 
 ## 2. Phone
 
-1. Join the same network as the printer.
-2. Open Footsy, tap **Connect** and enter the printer's IP address.
-3. The home screen shows the printer and its four spools.
+1. Install the Footsy APK. Android asks you to allow installs from the app that you open it with. On Samsung phones, **Auto Blocker** in the security settings may have to be off while you install.
+2. Join the same network as the printer.
+3. Open Footsy, tap **Connect** and enter the printer's IP address.
+4. The home screen shows the printer and its four spools.
 
 **If it doesn't connect:** open `http://PRINTER-IP` in the phone's browser. If that page doesn't open either, the phone can't reach the printer. Check the address, and that the phone isn't on a guest network. If Footsy says the printer refused to answer, add your network to `trusted_clients` in OpenCreator's Moonraker settings.
 
@@ -33,14 +34,25 @@ Footsy has no cloud service. A VPN lets your phone reach your home network from 
 
 1. Install Tailscale on a computer at home that stays on, and on your phone. Sign in to the same account on both.
 2. On that computer, share your home network as a [subnet route](https://tailscale.com/kb/1019/subnets), then approve the route in the Tailscale admin page.
-3. Turn off Wi-Fi on the phone, turn on Tailscale and open Footsy. Keep using the printer's normal home address.
+3. On the phone, tap the settings button in Footsy and choose **Use it away from home**. It shows what is missing and checks the connection. Keep using the printer's normal home address.
 
 The computer only passes the connection along. It doesn't need Footsy, a slicer or Fluidd, but it has to be on and awake.
 
 > [!WARNING]
 > Never open the printer's ports to the internet in your router. Anyone who finds them could control your printer. Footsy refuses public addresses.
 
-## 5. Failure alerts (optional)
+## 5. Another phone (optional)
+
+Everyone at home can have the same access from their own phone.
+
+1. Install the same Footsy APK on it. Quick Share or a cloud drive works well for sending it. Many mail and message apps block APK files.
+2. On your home Wi-Fi, tap **Connect** and enter the same printer address.
+3. For use away from home, [invite the person](https://tailscale.com/kb/1271/invite-any-user) on the **Users** page of Tailscale. They accept the invitation with their own sign-in, install Tailscale and switch it on. The free plan includes several people. Sharing only a single device is not enough, because it leaves out the home network.
+4. For failure alerts, subscribe to the same ntfy topic on that phone.
+
+Both phones see and control every print. Skipping a part only works on the phone that sent the print. Recent models stay on each phone.
+
+## 6. Failure alerts (optional)
 
 The [Creator 5 AI](https://github.com/FlashForge-C5-Modding-Group/c5-ai) plugin watches the camera and sends the alerts. Footsy only shows its result.
 

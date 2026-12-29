@@ -5,7 +5,7 @@
 - **Your printer**, at the address you enter. Footsy accepts only home network and VPN addresses. The connection is not encrypted, so use a network you trust.
 - **MakerWorld**, when you open it. You sign in on Bambu Lab's own page. Footsy doesn't read your password. **Sign out and clear MakerWorld** removes everything the site stored.
 
-There are no ads, tracking or Footsy servers. The only Android permission is network access.
+There are no ads, tracking or Footsy servers. The only Android permission is network access. Footsy also checks whether the Tailscale app is installed, to help you with use away from home.
 
 ## What stays on your phone
 

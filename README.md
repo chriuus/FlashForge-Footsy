@@ -14,7 +14,7 @@ Footsy is an Android app for Flashforge Creator 5 owners who run [OpenCreator](h
 </p>
 
 > [!IMPORTANT]
-> **There is no ready-made download yet.** If you build this repository today, the app opens models and talks to your printer, but it can't slice. The slicer and the printer profile have to be [built separately](docs/dev/README.md#build-the-full-app). An installable version is planned.
+> **There is no public download yet.** You can [build Footsy yourself](docs/dev/README.md#build-footsy). An installable version is planned on this page.
 
 ## What it does
 
@@ -39,7 +39,7 @@ Footsy is an Android app for Flashforge Creator 5 owners who run [OpenCreator](h
 
 You do **not** need Fluidd, Bambu Studio, OrcaSlicer on a PC, or a server at home. Footsy prints PLA and PETG with 0.4 mm nozzles.
 
-**[Set it up step by step](docs/SETUP.md)**
+**[Set it up step by step](docs/SETUP.md)**, also for a [second phone](docs/SETUP.md#5-another-phone-optional)
 
 ## Your first print
 

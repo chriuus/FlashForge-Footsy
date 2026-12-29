@@ -85,3 +85,6 @@ recordings/
 *.har
 *.pcap*
 *.mp4
+
+# Finished apps from "Build Footsy.bat"
+release/

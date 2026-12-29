@@ -12,8 +12,8 @@ android {
         applicationId 'com.chriuus.footsy'
         minSdk 28
         targetSdk 36
-        versionCode 11
-        versionName '0.8.0-dev'
+        versionCode 12
+        versionName '0.9.0'
         testInstrumentationRunner 'android.test.InstrumentationTestRunner'
         ndk { abiFilters 'arm64-v8a', 'x86_64' }
         externalNativeBuild { cmake { arguments '-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON' } }
@@ -23,22 +23,30 @@ android {
         targetCompatibility JavaVersion.VERSION_17
     }
     kotlinOptions { jvmTarget = '17' }
-    if (providers.gradleProperty("localCreator").orNull == "true") {
-        def targetDir = rootProject.file("private/creator-assets")
-        if (targetDir.list()?.toList() != ["creator-target.json"]) {
-            throw new GradleException("Expected only creator-target.json in private/creator-assets")
+    // The slicer is built separately, see engine/README.md. Without it Footsy can't slice.
+    def slicer = rootProject.file("private/orca/jniLibs")
+    if (new File(slicer, "arm64-v8a/libfootsy_orca.so").isFile()) sourceSets.main.jniLibs.srcDir(slicer)
+    // The key stays outside this folder. build-release.bat passes its place and password.
+    def key = System.getenv("FOOTSY_KEY")
+    signingConfigs {
+        if (key) release {
+            storeFile file(key)
+            storePassword System.getenv("FOOTSY_KEY_PASSWORD")
+            keyAlias "footsy"
+            keyPassword System.getenv("FOOTSY_KEY_PASSWORD")
         }
-        sourceSets.debug.assets.srcDir(targetDir)
     }
-    // Adds the Slice button to a local ARM64 build. Requires localCreator as well.
-    if (providers.gradleProperty("localSlicer").orNull == "true") {
-        sourceSets.debug.jniLibs.srcDir(rootProject.file("private/orca/jniLibs"))
+    buildTypes {
+        release {
+            // The native libraries look up classes by name, so nothing is renamed or removed.
+            minifyEnabled false
+            if (key) signingConfig signingConfigs.release
+        }
     }
     // The ARM64 Orca experiment is opt-in and excluded from normal builds.
     if (providers.gradleProperty("orcaProbe").orNull == "true") {
         buildTypes.debug.applicationIdSuffix = ".probe"
         sourceSets.debug.manifest.srcFile(rootProject.file("engine/AndroidManifest.xml"))
-        sourceSets.debug.jniLibs.srcDir(rootProject.file("private/orca/jniLibs"))
         sourceSets.androidTest.java.srcDir(rootProject.file("engine/test"))
     }
 }

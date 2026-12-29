@@ -42,24 +42,13 @@ Preview reads up to eight million source triangles and eight million vertices ac
 
 A device test exercised five million repeated triangles through the buffer and paint expansion code. This measures capacity, not interactive frame rate. A separate two-plate test retained every vertex and triangle and sliced with one and four physical tools respectively in the offline Android Orca probe. The single-tool test G-code lacked explicit tool selection and nozzle heating commands. Treat probe output as diagnostic only. OpenCreator [documents](https://opencreatorcfw.github.io/reference/print-workflow/print-start/) this case. With no heating line it uses `nozzle_temperature_initial_layer` from the configuration block, and with no T line it uses the first tool with filament used. The generated files contain both fields. This has not been tested on a printer. The printer's own AFC lane map can still redirect a T number.
 
-## Private developer setup
+## Profile and tests
 
-The standard repository build provides the inspector. Use a separately reviewed, resolved local OpenCreator profile set in the [FF-3MF-Converter](https://github.com/GhsVilela/FF-3MF-Converter) directory structure. A stock upstream checkout may lack the customized target. Footsy's process filtering, reverse-nibble paint translation, recipe routing and tower rules adapt the AGPL desktop converter approach. Review all machine scripts and filament values before packing. The packer is not a trust verifier.
-
-From the repository root, create the ignored private/creator-assets directory, then run the following with the local profiles directory as PROFILES.
-
-```bash
-python3 -B engine/pack_target.py "$PROFILES" private/creator-assets/creator-target.json "$ORCA/resources/profiles"
-./gradlew --offline -PlocalCreator=true assembleDebug assembleDebugAndroidTest testDebugUnitTest lintDebug
-```
-
-Add `-PlocalSlicer=true` to include the [locally built engine](../../engine/README.md) and show **Slice plate** on ARM64 devices with Android 10 or later.
-
-`$ORCA` is a checkout of the OrcaSlicer revision that the engine is built from. This optional argument adds Orca’s PLA and PETG brand profiles for the Creator 5. The packer copies only a fixed list of numeric settings, such as temperature, flow and fan, and skips profiles outside the limits of the safety check. G-code, retraction and purge settings stay with the reviewed profile.
+The printer profile is part of the repository, see [PROFILE](PROFILE.md). Footsy's process filtering, reverse-nibble paint translation, recipe routing and tower rules adapt the approach of the AGPL desktop converter [FF-3MF-Converter](https://github.com/GhsVilela/FF-3MF-Converter).
 
 **Filament per tool.** Every project row takes the profile of its tool. `filament_self_index` must name the filament of each column. Without it Orca silently uses the first column for all tools. `filament_printable` is 15 for every row, because Orca’s own brand presets allow only two tools and stop with a nozzle error.
 
-The packer requires a new output file. Keep this directory limited to the one JSON file. The opt-in debug APK embeds its contents. Do not publish private builds or local profile data. Android 10 or later is required for the Downloads write path. The source and output are distinct, and an input change since opening requires reopening. The file provider controls its own storage. Choose local files to stay offline.
+Android 10 or later is required for the Downloads write path. The source and output are distinct, and an input change since opening requires reopening. The file provider controls its own storage. Choose local files to stay offline.
 
 The separate [instrumentation build](../../engine/README.md) accepts a private conversion job over USB. Use `python3 -B engine/convert_fixture.py SOURCE TARGET_JSON NEW_OUTPUT --serial "$ANDROID_SERIAL"`. Inspect the result independently before any engine test. The native test is separate from the conversion operation.
 

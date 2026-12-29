@@ -45,7 +45,8 @@ internal class HomeScreen(private val host: MainActivity) : ScrollView(host) {
             addView(ImageView(host).apply {
                 setImageResource(R.mipmap.icon)
             }, ui.dp(44), ui.dp(44))
-            addView(ui.text("Footsy", 28, look.ink, 800).apply { setPadding(ui.dp(12), 0, 0, 0); letterSpacing = -.02f })
+            fill(ui.text("Footsy", 28, look.ink, 800).apply { setPadding(ui.dp(12), 0, 0, 0); letterSpacing = -.02f })
+            addView(ui.round(R.drawable.ic_settings, "Settings and help") { host.more.menu() }, ui.dp(48), ui.dp(48))
         })
         page.add(printer, 18)
         page.add(live, 12)
@@ -105,6 +106,7 @@ internal class HomeScreen(private val host: MainActivity) : ScrollView(host) {
                 else -> null
             }
             line?.let { printer.add(ui.text(it, 15, look.soft), 4) }
+            if (status == null && watch.problem != null) printer.add(ui.button("Not at home?") { host.more.away() }, 12)
         }
         if (status != null && status.state != State.NOT_READY) readings(status)?.let { printer.add(it, 14) }
         printer.add(LinearLayout(host).apply {

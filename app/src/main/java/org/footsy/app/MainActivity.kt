@@ -18,6 +18,7 @@ class MainActivity : Activity() {
     internal val mine by lazy { MyPrinter(this) }
     internal val recents by lazy { Recents(this) }
     internal val sheets by lazy { PrinterSheets(this) }
+    internal val more by lazy { MoreSheets(this) }
     internal val watch by lazy { PrinterWatch(mine, { home?.refreshPrinter() }, { model?.spoolsRead() }, { sheets.alarm() },
         { ui.tell("That didn’t work", it) }) }
 
