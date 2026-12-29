@@ -18,11 +18,14 @@ internal class HomeScreen(private val host: MainActivity) : ScrollView(host) {
     private val ui = host.ui
     private val look = ui.look
     private val printer = ui.card()
+    /** The card is built anew with every look at the printer. The video between these two stays, or it would start over each time. */
+    private val above = ui.column()
+    private val below = ui.column()
     private val recent = ui.column()
     private var shown: Any? = null
     private val player = CameraPlayer(host, false)
     private val live = FrameLayout(host).apply {
-        background = ui.shape(look.surface, 24)
+        background = ui.shape(look.well, 18)
         clipToOutline = true
         visibility = View.GONE // Until there is a picture.
         contentDescription = "Camera. Open it full screen"
@@ -48,8 +51,11 @@ internal class HomeScreen(private val host: MainActivity) : ScrollView(host) {
             fill(ui.text("Footsy", 28, look.ink, 800).apply { setPadding(ui.dp(12), 0, 0, 0); letterSpacing = -.02f })
             addView(ui.round(R.drawable.ic_settings, "Settings and help") { host.more.menu() }, ui.dp(48), ui.dp(48))
         })
+        printer.background = ui.touch(ui.shape(look.surface, 24), 24)
+        printer.add(above)
+        printer.add(live, 14)
+        printer.add(below)
         page.add(printer, 18)
-        page.add(live, 12)
         fun show() { live.visibility = if (player.camera.fresh || player.camera.paused && player.camera.drawable != null && host.mine.address != null) View.VISIBLE else View.GONE }
         player.changed = ::show
         show()
@@ -69,12 +75,12 @@ internal class HomeScreen(private val host: MainActivity) : ScrollView(host) {
         val key = listOf(mine.address, status, watch.problem, mine.spools, watch.left?.let(::duration), watch.picture, watch.ai, watch.order, watch.changing, mine.alerts)
         if (key == shown) return
         shown = key
-        printer.removeAllViews()
-        printer.background = ui.touch(ui.shape(look.surface, 24), 24)
+        above.removeAllViews()
+        below.removeAllViews()
         if (mine.address == null) {
-            printer.add(ui.title("Connect your printer"))
-            printer.add(ui.text("Footsy matches models to the spools you have loaded, sends your prints and shows how they are going.", 15, look.soft), 4)
-            printer.add(ui.button("Connect") { host.sheets.address {} }, 14)
+            above.add(ui.title("Connect your printer"))
+            above.add(ui.text("Footsy matches models to the spools you have loaded, sends your prints and shows how they are going.", 15, look.soft), 4)
+            above.add(ui.button("Connect") { host.sheets.address {} }, 14)
             return
         }
         val (word, ink) = when (status?.state) {
@@ -87,7 +93,7 @@ internal class HomeScreen(private val host: MainActivity) : ScrollView(host) {
             State.FAILED -> "Stopped with a problem" to look.warn
             State.NOT_READY -> "Not ready" to look.warn
         }
-        printer.add(ui.row().apply {
+        above.add(ui.row().apply {
             fill(ui.title("My printer"))
             addView(ui.text(word, 15, ink, 700))
             status?.light?.let { on ->
@@ -95,7 +101,10 @@ internal class HomeScreen(private val host: MainActivity) : ScrollView(host) {
                     .apply { isSelected = on; imageTintList = android.content.res.ColorStateList.valueOf(if (on) look.warn else look.soft); ui.enable(this, !watch.changing && watch.order == null) }, LinearLayout.LayoutParams(ui.dp(44), ui.dp(44)).apply { marginStart = ui.dp(12) })
             }
         })
-        if (status?.active == true) printer.add(progress(status), 14)
+        if (status?.active == true) {
+            above.add(progress(status), 14)
+            below.add(controls(status))
+        }
         else {
             val file = status?.file.orEmpty()
             val line = when (status?.state) {
@@ -105,11 +114,11 @@ internal class HomeScreen(private val host: MainActivity) : ScrollView(host) {
                 State.FAILED, State.NOT_READY -> status.message.ifEmpty { "Look at the printer’s screen." }
                 else -> null
             }
-            line?.let { printer.add(ui.text(it, 15, look.soft), 4) }
-            if (status == null && watch.problem != null) printer.add(ui.button("Not at home?") { host.more.away() }, 12)
+            line?.let { above.add(ui.text(it, 15, look.soft), 4) }
+            if (status == null && watch.problem != null) above.add(ui.button("Not at home?") { host.more.away() }, 12)
         }
-        if (status != null && status.state != State.NOT_READY) readings(status)?.let { printer.add(it, 14) }
-        printer.add(LinearLayout(host).apply {
+        if (status != null && status.state != State.NOT_READY) readings(status)?.let { below.add(it, 14) }
+        below.add(LinearLayout(host).apply {
             for (tool in mine.order) {
                 val spool = mine.spools[tool]
                 addView(ui.column().apply {
@@ -142,6 +151,9 @@ internal class HomeScreen(private val host: MainActivity) : ScrollView(host) {
         })
         add(ui.bar().apply { progress = percent }, 10, ui.dp(10))
         if (s.layer != null && s.layers != null) add(ui.text("Layer ${s.layer} of ${s.layers}", 14, look.soft), 8)
+    }
+
+    private fun controls(s: PrinterStatus) = ui.column().apply {
         host.watch.ai?.let { ai ->
             val (text, good) = when {
                 ai.raised -> "AI check: your print may have failed" to false
