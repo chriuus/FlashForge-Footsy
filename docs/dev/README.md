@@ -28,6 +28,7 @@ On Linux or macOS use `./gradlew` with JDK 17 or 21. The app is then at `app/bui
 | --- | --- |
 | [SAFETY](SAFETY.md) | Every limit, check and printer command. Read it before you change anything that reaches the printer. |
 | [PROFILE](PROFILE.md) | Where the printer settings come from. |
+| [REMOTE](REMOTE.md) | Ways to use Footsy away from home, and the plan for Tailscale on the printer. |
 | [PROJECT](PROJECT.md) | Decisions, their reasons and test results. |
 | [CONVERSION](CONVERSION.md) | How Bambu projects become Creator 5 projects. |
 | [ENGINE](ENGINE.md) | History of the slicer tests on Android. |
