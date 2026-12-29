@@ -1,14 +1,14 @@
 package org.footsy.app
 
-/** Compares a sliced file with the spools that are on the printer right now. */
+/** Compares a sliced file with the spools that are on the printer right now. Filaments are compared by the name of their profile. */
 internal object PrintStart {
     /** What stops this print. Empty when every tool holds the filament it was sliced for. */
     fun problems(input: SliceJobs.Input, spools: Map<Int, Spool>): List<String> {
         val family = input.work.rows[input.choice.blends.keys.first() - 1].material
-        return problems(input.choice.used, input.choice.spools, input.filaments, family, spools) { input.export.filaments.of(it, family) }
+        return problems(input.choice.used, input.choice.spools, input.filaments.mapValues { it.value.name }, family, spools) { input.export.filaments.of(it, family) }
     }
 
-    fun problems(used: Set<Int>, colors: Map<Int, String>, sliced: Map<Int, Filaments.Profile>, family: String,
+    fun problems(used: Set<Int>, colors: Map<Int, String>, sliced: Map<Int, String>, family: String,
                  spools: Map<Int, Spool>, profile: (Spool) -> Filaments.Profile?): List<String> = order(used, spools).mapNotNull { tool ->
         val spool = spools[tool]
         val name = "Tool ${Spool.heads(spools).getValue(tool)}"
@@ -22,7 +22,7 @@ internal object PrintStart {
             moved != null -> "The color this file prints with $name is on Tool ${Spool.heads(spools).getValue(moved)}. Check the spools of the model and slice again."
             spool == null -> "$name has no filament."
             !spool.suits(family) -> "$name holds ${spool.material}, but this file is sliced for $family."
-            spool.hex != null && ToolChoice.near(spool.hex, colors.getValue(tool)) && profile(spool)?.name != sliced[tool]?.name ->
+            spool.hex != null && ToolChoice.near(spool.hex, colors.getValue(tool)) && (profile(spool)?.name ?: Filaments.base(family)) != (sliced[tool] ?: Filaments.base(family)) ->
                 "The filament settings for $name changed since slicing. Slice again."
             else -> null
         }

@@ -41,7 +41,11 @@ internal data class PrintParts(val state: PrinterStatus.State, val file: String,
     }
 
     /** What Footsy learned about a file when it checked every line of it. [fixed] are the parts that must not be skipped. */
-    data class Record(val sent: Sent, val parts: List<String>, val fixed: Set<String>) {
+    data class Record(val sent: Sent, val parts: List<String>, val fixed: Set<String>,
+                      /** Needed to print it again. Files from before version 0.11 are read back from the printer for this. */
+                      val made: SlicedFor? = null,
+                      /** The model it came from, if this phone sliced it. See [Recents]. */
+                      val model: String? = null) {
         /** Names for people, with a number where several parts have the same one. */
         val titles: List<String> get() {
             val plain = parts.map { it.replace(Regex("(?i)(\\.(stl|step|stp|obj|3mf))?(^|_)id_\\d+_copy_\\d+$"), "").replace('_', ' ').trim().ifEmpty { "Part" } }
@@ -52,7 +56,7 @@ internal data class PrintParts(val state: PrinterStatus.State, val file: String,
     companion object {
         val NAME = Regex("[A-Za-z0-9_.-]{1,120}")
         fun key(name: String) = name.uppercase(Locale.ROOT)
-        private const val KEPT = 20
+        private const val KEPT = 60
 
         /** Newest first. */
         fun write(records: List<Record>): String = JsonArray().apply {
@@ -60,13 +64,16 @@ internal data class PrintParts(val state: PrinterStatus.State, val file: String,
                 addProperty("name", r.sent.name); addProperty("size", r.sent.size); addProperty("modified", r.sent.modified)
                 add("parts", JsonArray().apply { r.parts.forEach(::add) })
                 add("fixed", JsonArray().apply { r.fixed.forEach(::add) })
+                r.made?.let { add("made", it.write()) }
+                r.model?.let { addProperty("model", it) }
             })
         }.toString()
 
         fun read(text: String?): List<Record> = runCatching {
             JsonParser.parseString(text).asJsonArray.map { it.asJsonObject }.map { o ->
                 Record(Sent(o["name"].asString, o["size"].asLong, o["modified"].asDouble),
-                    o["parts"].asJsonArray.map { it.asString }, o["fixed"].asJsonArray.map { it.asString }.toSet())
+                    o["parts"].asJsonArray.map { it.asString }, o["fixed"].asJsonArray.map { it.asString }.toSet(),
+                    SlicedFor.read(o["made"]?.takeIf { it.isJsonObject }?.asJsonObject), o["model"]?.asString)
             }
         }.getOrDefault(emptyList())
     }

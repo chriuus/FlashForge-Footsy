@@ -30,6 +30,8 @@ internal class Filaments(target: JsonObject) {
         .sortedWith(compareBy({ words(it.vendor) != words(spool.brand) }, { it.name.lowercase(Locale.ROOT) }))
 
     companion object {
+        fun load(context: android.content.Context) = Filaments(CreatorExport.target(context))
+
         /** What a tool prints with when its spool has no profile of its own. */
         fun base(family: String) = if (family == "PETG") "Flashforge HS PETG" else "Generic $family"
     }

@@ -121,7 +121,7 @@ internal class CreatorExport private constructor(
     val message get() = selected.message
     companion object {
         private const val ASSET = "creator-target.json"
-        private fun target(context: Context) = context.assets.open(ASSET).bufferedReader().use { JsonParser.parseReader(it).asJsonObject }
+        internal fun target(context: Context) = context.assets.open(ASSET).bufferedReader().use { JsonParser.parseReader(it).asJsonObject }
         fun available(context: Context) = Build.VERSION.SDK_INT >= 29 &&
             context.assets.list("")?.contains(ASSET) == true
 

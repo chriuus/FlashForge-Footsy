@@ -437,14 +437,14 @@ class PrinterSendTest {
     @Test fun remembersWhatIsKnownAboutSentFiles() {
         val other = record.copy(sent = Sent("b.gcode", 5_000_000_000, 1.25), fixed = emptySet())
         assertEquals(listOf(record, other), PrintParts.read(PrintParts.write(listOf(record, other))))
-        assertEquals(20, PrintParts.read(PrintParts.write(List(30) { record })).size)
+        assertEquals(60, PrintParts.read(PrintParts.write(List(70) { record })).size)
         for (bad in listOf(null, "", "[]", "[1]", "{}", "[{\"name\":\"a\"}]")) assertEquals(emptyList<PrintParts.Record>(), PrintParts.read(bad))
     }
 
     @Test fun comparesTheLoadedSpools() {
         val profile = Filaments.Profile("SUNLU PLA+", "SUNLU", "PLA", emptyMap())
         val colors = mapOf(1 to "#212121", 2 to "#FFEB3B")
-        fun check(spools: Map<Int, Spool>, sliced: Map<Int, Filaments.Profile> = mapOf(2 to profile)) =
+        fun check(spools: Map<Int, Spool>, sliced: Map<Int, String> = mapOf(2 to profile.name)) =
             PrintStart.problems(setOf(1, 2), colors, sliced, "PLA", spools) { if (it.material == "PLA+") profile else null }
         val good = mapOf(1 to Spool("#212121", "PLA", "SUNLU"), 2 to Spool("#FFEB3B", "PLA+", "SUNLU"), 4 to Spool("#FFFFFF", "PETG"))
         assertEquals(emptyList<String>(), check(good))

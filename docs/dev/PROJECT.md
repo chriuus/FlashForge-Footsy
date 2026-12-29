@@ -81,7 +81,7 @@ Looked at on the owner’s phone on 2026-12-27: Flash Studio 1.22.0 (its printer
 | Timelapse | Yes | Yes, with a library | **Missing** |
 | Models built in | Own library | MakerWorld | Yes, downloads open on the plate |
 | Print speed and light | Not seen | Yes | Yes, speed until the next tool change in prints with several tools |
-| Print again, history | Not seen | Yes | Recent models only |
+| Print again, history | Not seen | Yes | Yes, from the printer’s own history. Only files sliced by Footsy can be started again |
 | Queue | Not seen | Yes | No |
 | Supports and brim | Yes | Not on the pages seen | Yes |
 | Match loaded spools | Yes | Yes | Yes, also mixes colors |
@@ -98,7 +98,7 @@ Next: alerts when a print ends or fails while the app is closed. Timelapse comes
 4. **Match spools.** Show required physical colors separately from virtual colors. Suggest a one-to-one assignment by compatible material, color and available weight. Let the user choose another lane. Show physical head, color and material together. Keep correcting loaded spool metadata separate from changing a job assignment. Editing metadata cannot physically replace filament. Changing material requires a compatible preset and a fresh slice.
 5. **Slice and inspect.** Show a real toolpath preview with layer slider, materials, first model extrusion, tower or bin, temperatures, time and per-spool consumption. Explain differences between initial priming and the first model color. Any edit affecting the toolpaths invalidates this preview. Block an unsupported mix and explain why.
 6. **Confirm.** Refresh the printer state. Stop on changed spools or routing, incompatible tools, insufficient known inventory, missing plate, alarms or a busy printer. Require explicit approval of the final printer, plate and assignments. Never auto-start on download, share, reconnect or retry.
-7. **Monitor.** Show progress, temperatures, camera and active tool. Integrate pause, resume and cancel with clear confirmation. Keep existing AI/ntfy alerts independent. Later add history and reprint with a new readiness check.
+7. **Monitor.** Show progress, temperatures, camera and active tool. Integrate pause, resume and cancel with clear confirmation. Keep existing AI/ntfy alerts independent. History and reprint with a new readiness check are built.
 
 ## Away from home
 

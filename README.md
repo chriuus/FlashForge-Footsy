@@ -26,6 +26,7 @@ Footsy is an Android app for Flashforge Creator 5 owners who run [OpenCreator](h
 - **Fits your plate.** Move, turn, resize, copy or leave out models. Plates made for larger printers are rearranged.
 - **Shows the camera.** Live video on the home screen or full screen.
 - **Controls the print.** Pause, cancel, skip a failed part, speed, flow, temperatures, part fan and light.
+- **Prints again.** The print history shows past prints with picture and result. Footsy can start its own files again without slicing, after checking the file and the spools.
 - **Shows failure detection** from the Creator 5 AI plugin, if you use it.
 
 ## What you need

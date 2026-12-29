@@ -81,7 +81,7 @@ internal data class AiStatus(val printing: Boolean, val raised: Boolean, val dou
                              val pauses: Boolean, val error: String)
 
 /**
- * The only connection to the printer, OpenCreator through Moonraker. It reads status and camera, uploads a checked
+ * The only connection to the printer, OpenCreator through Moonraker. It reads status, history and camera, uploads a checked
  * file without starting it, starts exactly that file as a separate step, and pauses, resumes or cancels a print that
  * the user sees. The only G-code it can send leaves out one part of that print, sets its speed or switches the light.
  * It has no way to heat, move, configure or delete anything.
@@ -123,14 +123,45 @@ internal class PrinterLink(address: String) {
         val data = result(base, METADATA + encode(file), 404) ?: return PrintFile(file, null, null)
         val path = data["thumbnails"].list().map { it.fields() }.filter { (it["size"].number() ?: 0.0) in 1.0..LIMIT.toDouble() }
             .maxByOrNull { it["width"].number() ?: 0.0 }?.get("relative_path").text()
+        return PrintFile(file, data["estimated_time"].number()?.takeIf { it > 0 }, path?.let { picture(file, it) })
+    }
+
+    /** The picture inside [file], at the place that the printer named for it. */
+    fun picture(file: String, path: String): ByteArray? {
+        if (path.split('/').any { it.isEmpty() || it == ".." }) return null
         val folder = file.substringBeforeLast('/', "")
-        val picture = path?.takeIf { p -> p.split('/').none { it.isEmpty() || it == ".." } }?.let { p ->
-            runCatching {
-                val link = open(base, FILES + (if (folder.isEmpty()) p else "$folder/$p").split('/').joinToString("/", transform = ::encode))
-                try { if (link.responseCode == 200) link.inputStream.use { it.limited() } else null } finally { link.disconnect() }
-            }.getOrNull()
-        }
-        return PrintFile(file, data["estimated_time"].number()?.takeIf { it > 0 }, picture)
+        return runCatching {
+            val link = open(locate(), FILES + files(if (folder.isEmpty()) path else "$folder/$path"))
+            try { if (link.responseCode == 200) link.inputStream.use { it.limited() } else null } finally { link.disconnect() }
+        }.getOrNull()
+    }
+    private fun files(path: String) = path.split('/').joinToString("/", transform = ::encode)
+
+    /** The last prints, newest first. Null when the printer keeps no history. */
+    fun history(): List<PastPrint>? = result(locate(), HISTORY, 404, HISTORY_SIZE)?.let(::history)
+
+    /** Reads one of Footsy's files back, to check it again before another print. Changes nothing on the printer. */
+    fun fetch(sent: Sent, to: File, stopped: () -> Boolean = { false }, progress: (Int) -> Unit = {}) {
+        requireSame(sent)
+        val broken = PrinterProblem("The connection was interrupted while Footsy read the file. Nothing was started. Try again.")
+        val link = try { connect(locate(), FILES + files(sent.name)) { setRequestProperty("Accept-Encoding", "identity") } } catch (_: IOException) { throw broken }
+        try {
+            if (link.responseCode != 200) throw FileGone("The printer did not hand over this file.")
+            var done = 0L
+            var shown = -1
+            link.inputStream.use { input -> to.outputStream().use { out ->
+                val buffer = ByteArray(65536)
+                while (done <= sent.size && !stopped()) {
+                    val n = input.read(buffer)
+                    if (n < 0) break
+                    out.write(buffer, 0, n)
+                    done += n
+                    val now = (done * 100 / sent.size.coerceAtLeast(1)).toInt()
+                    if (now != shown) { shown = now; progress(now) }
+                }
+            } }
+            if (done != sent.size) throw broken
+        } catch (e: PrinterProblem) { throw e } catch (_: IOException) { throw broken } finally { link.disconnect() }
     }
 
     /** Refuses unless the printer says that it is ready and idle. Anything unknown counts as not ready. */
@@ -491,11 +522,11 @@ internal class PrinterLink(address: String) {
         }
     }
 
-    private fun HttpURLConnection.answer(vararg good: Int): JsonObject {
+    private fun HttpURLConnection.answer(vararg good: Int, most: Int = LIMIT): JsonObject {
         val code = responseCode
         if (code == 401 || code == 403) throw PrinterProblem("The printer refused to answer this phone. Add your home network to trusted clients in OpenCreator.")
         if (code !in good) throw PrinterProblem("The printer answered with error $code.")
-        val bytes = inputStream.use { it.limited() }
+        val bytes = inputStream.use { it.limited(most) }
         return runCatching { JsonParser.parseString(bytes.decodeToString()).asJsonObject }.getOrNull()
             ?: throw PrinterProblem("Something answered at $address, but it was not OpenCreator.")
     }
@@ -503,13 +534,13 @@ internal class PrinterLink(address: String) {
     private fun result(base: InetAddress, path: String): JsonObject = result(base, path, 0)!!
 
     /** Null when the printer answers with [missing]. */
-    private fun result(base: InetAddress, path: String, missing: Int): JsonObject? {
+    private fun result(base: InetAddress, path: String, missing: Int, most: Int = LIMIT): JsonObject? {
         fun silent() = PrinterProblem("The printer at $address did not answer. Check that it is on and that your phone is on the same network.")
         val link = try { connect(base, path) } catch (_: IOException) { throw silent() }
         try {
             val code = try { link.responseCode } catch (_: IOException) { throw silent() }
             if (code == missing) return null
-            return link.answer(200)["result"]?.takeIf { it.isJsonObject }?.asJsonObject
+            return link.answer(200, most = most)["result"]?.takeIf { it.isJsonObject }?.asJsonObject
                 ?: throw PrinterProblem("Something answered at $address, but it was not OpenCreator.")
         } catch (e: PrinterProblem) { throw e } catch (_: IOException) {
             throw PrinterProblem("The connection to the printer was interrupted. Try again.")
@@ -521,6 +552,8 @@ internal class PrinterLink(address: String) {
         private const val QUERY = "/printer/objects/query?"
         private const val METADATA = "/server/files/metadata?filename="
         private const val FILES = "/server/files/gcodes/"
+        private const val HISTORY = "/server/history/list?limit=50&order=desc"
+        private const val HISTORY_SIZE = 4 shl 20
         private const val UPLOAD = "/server/files/upload"
         private const val START = "/printer/print/start"
         private const val SCRIPT = "/printer/gcode/script"
@@ -541,7 +574,7 @@ internal class PrinterLink(address: String) {
         private const val LIMIT = 1 shl 20
         private const val PICTURE = 8 shl 20
         private const val TRIES = 3
-        private val NAME = Regex("Footsy-[A-Za-z0-9-]{1,60}\\.gcode")
+        private val NAME = Regex("Footsy-[A-Za-z0-9_-]{1,80}\\.gcode")
         private const val UNCLEAR = "The printer did not confirm the start, so the print may be running. Look at the printer. Footsy will not send the start again."
 
         internal fun isPrivate(a: InetAddress): Boolean {
@@ -566,6 +599,28 @@ internal class PrinterLink(address: String) {
             }
             return Camera(addresses("stream_url", "stream"), addresses("snapshot_url", "snapshot"), found["flip_horizontal"].flag(),
                 found["flip_vertical"].flag(), found["rotation"].number()?.toInt()?.takeIf { it in setOf(90, 180, 270) } ?: 0)
+        }
+
+        internal fun history(o: JsonObject): List<PastPrint> = o["jobs"].list().map { it.fields() }.mapNotNull { job ->
+            val file = job["filename"].text()?.takeIf { it.isNotEmpty() } ?: return@mapNotNull null
+            val about = job["metadata"].fields()
+            val size = about["size"].number()?.toLong()
+            val modified = about["modified"].number()
+            val weights = about["filament_weights"].list().map { it.number() ?: 0.0 }
+            val colors = about["filament_colors"].list().map { color(it.text()) }
+            PastPrint(job["job_id"].text().orEmpty(), file, when (job["status"].text()) {
+                "in_progress" -> PastPrint.Result.RUNNING
+                "completed" -> PastPrint.Result.FINISHED
+                "cancelled" -> PastPrint.Result.CANCELED
+                else -> PastPrint.Result.FAILED
+            }, job["start_time"].number() ?: 0.0, job["print_duration"].number() ?: 0.0,
+                if (job["exists"].flag() && size != null && modified != null) Sent(file, size, modified) else null,
+                about["estimated_time"].number()?.takeIf { it > 0 }, about["filament_weight_total"].number()?.takeIf { it > 0 },
+                about["filament_type"].text().orEmpty().split(';').map { it.trim().trim('"') }.filter { it.isNotEmpty() }.distinct().joinToString(", ").take(40),
+                // Mixed colors have a place in this list too, but no filament of their own.
+                (if (weights.size == colors.size) colors.filterIndexed { i, _ -> weights[i] > 0 } else colors.take(4)).filterNotNull(),
+                about["thumbnails"].list().map { it.fields() }.filter { (it["size"].number() ?: 0.0) in 1.0..LIMIT.toDouble() }
+                    .maxByOrNull { it["width"].number() ?: 0.0 }?.get("relative_path").text())
         }
 
         internal fun ai(o: JsonObject): AiStatus? {

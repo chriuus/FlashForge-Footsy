@@ -23,7 +23,7 @@ class MainActivity : Activity() {
         { ui.tell("That didn’t work", it) }) }
 
     internal data class Session(val project: Project, val export: CreatorExport?, val item: Recents.Item)
-    private enum class At { HOME, MODEL, LAYERS, CAMERA, SHOP }
+    private enum class At { HOME, MODEL, LAYERS, CAMERA, SHOP, HISTORY }
     /** A file that is being read. It outlives a turned screen, and the last screen gets the result. Main thread only. */
     private class Opening(val source: Uri) {
         var result: Result<Session>? = null
@@ -38,6 +38,7 @@ class MainActivity : Activity() {
     private var shopped = false
     internal var download: ShopDownload? = null
     private var session: Session? = null
+    internal val item get() = session?.item
     private var at = At.HOME
     private var home: HomeScreen? = null
     private var model: ModelScreen? = null
@@ -58,9 +59,9 @@ class MainActivity : Activity() {
         else if (kept?.session != null) {
             session = kept.session
             model = ModelScreen(this, kept.session, kept.plate)
-            when (kept.at) { At.HOME -> goHome(); At.MODEL -> showModel(); At.LAYERS -> { showModel(); showLayers() }; At.CAMERA -> showCamera(); At.SHOP -> showShop() }
+            when (kept.at) { At.HOME -> goHome(); At.MODEL -> showModel(); At.LAYERS -> { showModel(); showLayers() }; At.CAMERA -> showCamera(); At.SHOP -> showShop(); At.HISTORY -> showHistory() }
         } else {
-            if (kept?.at == At.CAMERA) showCamera() else if (kept?.at == At.SHOP || savedInstanceState?.getBoolean("shop") == true) showShop() else goHome()
+            if (kept?.at == At.CAMERA) showCamera() else if (kept?.at == At.HISTORY) showHistory() else if (kept?.at == At.SHOP || savedInstanceState?.getBoolean("shop") == true) showShop() else goHome()
             val unfinished = savedInstanceState?.getString("opening")
             if (savedInstanceState == null) receive(intent)
             else if (unfinished != null) open(Uri.parse(unfinished))
@@ -251,6 +252,15 @@ class MainActivity : Activity() {
         home = null
         layers = null
         cover(CameraScreen(this), ::goHome)
+    }
+
+    internal fun showHistory() {
+        val address = mine.address ?: return run { goHome(); sheets.address { showHistory() } }
+        at = At.HISTORY
+        shop?.pause()
+        home = null
+        layers = null
+        cover(HistoryScreen(this, address), ::goHome)
     }
 
     private fun showModel() {

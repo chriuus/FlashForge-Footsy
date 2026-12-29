@@ -54,6 +54,7 @@ internal class HomeScreen(private val host: MainActivity) : ScrollView(host) {
         player.changed = ::show
         show()
         page.add(ui.button(context.getString(R.string.open_file), Ui.Kind.MAIN, R.drawable.ic_open) { host.pick() }, 16)
+        page.add(ui.button("Print history", Ui.Kind.QUIET, R.drawable.ic_history) { host.showHistory() }.apply { background = ui.touch(ui.shape(look.surface, 18), 18) }, 10)
         page.add(recent, 26)
         addView(FrameLayout(host).apply { at(page, Gravity.CENTER_HORIZONTAL, minOf(resources.displayMetrics.widthPixels, ui.dp(600))) })
         printer.setOnClickListener { if (host.mine.address == null) host.sheets.address {} else host.sheets.spools(null) { refreshPrinter() } }
@@ -190,9 +191,7 @@ internal class HomeScreen(private val host: MainActivity) : ScrollView(host) {
         return if (all.isEmpty()) null else ui.beside(all, 8)
     }
 
-    /** Footsy's own files are named by time, which says nothing to a person. */
-    private fun name(file: String) = if (Regex("Footsy-Plate-\\d+-[\\d-]+\\.gcode").matches(file)) "Your Footsy print"
-        else file.substringAfterLast('/').removeSuffix(".gcode").replace('_', ' ')
+    private fun name(file: String) = JobName.title(file)
 
     fun refreshRecent() {
         recent.removeAllViews()

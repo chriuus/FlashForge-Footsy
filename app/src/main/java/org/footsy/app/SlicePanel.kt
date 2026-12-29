@@ -1,9 +1,7 @@
 package org.footsy.app
 
 import android.app.Dialog
-import android.content.res.ColorStateList
 import android.view.View
-import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import kotlin.concurrent.thread
@@ -102,8 +100,7 @@ internal class SlicePanel(private val host: MainActivity, private val project: P
         news?.let { text -> add(ui.note(text, false).apply { isClickable = true; setOnClickListener { details(done, input) } }, 10) }
     }
 
-    private fun name(number: Int) = "Footsy-Plate-$number-" +
-        java.text.SimpleDateFormat("MMdd-HHmmss", java.util.Locale.US).format(java.util.Date()) + ".gcode"
+    private fun name(number: Int) = JobName.of(host.item?.name, number)
 
     private fun uploading(percent: Int) {
         bar?.progress = percent
@@ -139,14 +136,17 @@ internal class SlicePanel(private val host: MainActivity, private val project: P
         refresh()
         val main = android.os.Handler(android.os.Looper.getMainLooper())
         val name = name(number)
+        val model = host.item?.id
         SliceJobs.withPrinter(address, { link ->
-            link.upload(name, done.gcode, done.check.sha) { percent -> main.post { if (done.sending != null) { done.sending = percent; SliceJobs.changed() } } }
+            // What the file says about itself, to print it again some day.
+            val made = runCatching { SlicedFor.read(done.gcode) }.getOrNull()
+            link.upload(name, done.gcode, done.check.sha) { percent -> main.post { if (done.sending != null) { done.sending = percent; SliceJobs.changed() } } } to made
         }) { result ->
             done.sending = null
-            result.onSuccess {
-                done.sent = it
-                // Known from the check of every line. Needed to leave out a part while it prints.
-                host.mine.remember(PrintParts.Record(it, done.check.parts, done.check.fixed))
+            result.onSuccess { (sent, made) ->
+                done.sent = sent
+                // The parts are known from the check of every line. Needed to leave out a part while it prints.
+                host.mine.remember(PrintParts.Record(sent, done.check.parts, done.check.fixed, made, model))
             }.onFailure {
                 if (it is StartUnclear) done.begun = it.message else problem("Couldn’t send the file", it)
             }
@@ -178,40 +178,7 @@ internal class SlicePanel(private val host: MainActivity, private val project: P
     }
 
     private fun confirm(address: String, done: SliceJobs.Done, sent: Sent, input: SliceJobs.Input, read: Map<Int, Spool>, spools: Map<Int, Spool>) {
-        ui.sheet("Start this print?") { close ->
-            add(ui.row().apply {
-                done.picture?.let { picture -> addView(ImageView(context).apply {
-                    setImageBitmap(picture)
-                    scaleType = ImageView.ScaleType.FIT_CENTER
-                    background = ui.shape(look.well, 20)
-                    setPadding(ui.dp(8), ui.dp(8), ui.dp(8), ui.dp(8))
-                    contentDescription = context.getString(R.string.plate_picture)
-                }, LayoutParams(ui.dp(132), ui.dp(132)).apply { marginEnd = ui.dp(16) }) }
-                fill(ui.column().apply {
-                    addView(ui.text(done.report.time, 24, look.ink, 800))
-                    addView(ui.text("%.1f g of filament".format(done.report.grams), 15, look.soft))
-                })
-            })
-            val lines = PrintStart.lines(input.choice.used, input.choice.spools, spools)
-            PrintStart.order(input.choice.used, spools).zip(lines).forEachIndexed { i, (tool, text) -> add(ui.row().apply {
-                addView(ui.dot(spools[tool]?.hex))
-                fill(ui.text(text, 15), 12)
-            }, if (i == 0) 16 else 8) }
-            val start = ui.button(context.getString(R.string.start_print), Ui.Kind.MAIN) { close(); begin(address, done, sent, read) }
-            ui.enable(start, false)
-            add(android.widget.CheckBox(context).apply {
-                setText(R.string.bed_clear)
-                textSize = 16f
-                setTextColor(look.ink)
-                buttonTintList = ColorStateList.valueOf(look.accent)
-                minHeight = ui.dp(52)
-                setPadding(ui.dp(8), 0, 0, 0)
-                setOnCheckedChangeListener { _, on -> ui.enable(start, on) }
-            }, 14)
-            add(ui.text("The printer heats up and moves as soon as you tap Start print. Stay with it, ready to stop it.", 14, look.soft), 4)
-            add(start, 14)
-            add(ui.button("Not now", Ui.Kind.PLAIN) { close() }, 4)
-        }
+        ui.startSheet(done.picture, done.report.time, done.report.grams, input.choice.used, input.choice.spools, spools) { begin(address, done, sent, read) }
     }
 
     private fun begin(address: String, done: SliceJobs.Done, sent: Sent, read: Map<Int, Spool>) {
