@@ -8,7 +8,8 @@ android {
     ndkVersion '27.0.12077973'
     externalNativeBuild { cmake { path file('src/main/cpp/CMakeLists.txt'); version '3.22.1' } }
     defaultConfig {
-        applicationId 'org.footsy.app'
+        // The code keeps its org.footsy.app names, because the native libraries refer to them.
+        applicationId 'com.chriuus.footsy'
         minSdk 28
         targetSdk 36
         versionCode 11

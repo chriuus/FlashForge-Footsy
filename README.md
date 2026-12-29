@@ -1,5 +1,7 @@
 # FlashForge Footsy
 
+<img src="docs/icon.svg" alt="Footsy icon: a smiling nozzle with two feet" width="112">
+
 **Find it on MakerWorld, open it in Footsy, print it on your Creator 5.**
 
 FlashForge Footsy is an independent Android app that aims to give Flashforge Creator 5 and Creator 5 Pro owners running [OpenCreator](https://opencreatorcfw.github.io/) firmware what Bambu Handy gives Bambu owners: one place to find a model, print it and keep an eye on it, straight from a phone.

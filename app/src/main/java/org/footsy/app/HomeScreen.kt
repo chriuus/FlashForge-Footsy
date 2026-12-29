@@ -43,9 +43,7 @@ internal class HomeScreen(private val host: MainActivity) : ScrollView(host) {
         val page = ui.column().apply { setPadding(ui.dp(20), ui.dp(16), ui.dp(20), ui.dp(24)) }
         page.add(ui.row().apply {
             addView(ImageView(host).apply {
-                setImageResource(R.drawable.footsy)
-                background = ui.shape(0, 14)
-                clipToOutline = true
+                setImageResource(R.mipmap.icon)
             }, ui.dp(44), ui.dp(44))
             addView(ui.text("Footsy", 28, look.ink, 800).apply { setPadding(ui.dp(12), 0, 0, 0); letterSpacing = -.02f })
         })

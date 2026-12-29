@@ -6,7 +6,7 @@ from pathlib import Path
 import re
 import subprocess
 
-APP = "org.footsy.app.probe"
+APP = "com.chriuus.footsy.probe"
 FILES = ("cache/convert.3mf", "cache/target.json", "cache/convert.txt", "cache/converted.3mf")
 
 

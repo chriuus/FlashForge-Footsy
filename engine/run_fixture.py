@@ -10,7 +10,7 @@ import subprocess
 import zipfile
 from paths import verify_recipes
 
-APP = "org.footsy.app.probe"
+APP = "com.chriuus.footsy.probe"
 FILES = ("cache/orca-test.3mf", "cache/orca-test.txt", "cache/orca-test.gcode")
 
 

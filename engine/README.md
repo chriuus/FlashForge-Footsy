@@ -50,7 +50,7 @@ Install the two resulting debug APKs on the chosen test device. Run the generate
 
 ```bash
 adb shell am instrument -w -e class 'org.footsy.app.OrcaProbe#testCube' \
-    org.footsy.app.probe.test/android.test.InstrumentationTestRunner
+    com.chriuus.footsy.probe.test/android.test.InstrumentationTestRunner
 ```
 
 The optional testReference case requires a reviewed, resolved single-material four-head fixture staged as cache/orca-reference.json in the probe package. Never use raw downloaded settings. This case retains cache/orca-reference.gcode for offline comparison. Confirm that the instrumentation result includes the reference=true line. A missing fixture skips that work. Retrieve output with run-as, then remove both private files. Compare with a matching trusted desktop cube using `python3 engine/compare.py DESKTOP MOBILE`. The comparator checks selected settings, layer heights, specific machine commands and the exact ordered G0–G3 motion lines.
