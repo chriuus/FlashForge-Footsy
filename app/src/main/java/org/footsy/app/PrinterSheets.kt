@@ -52,6 +52,38 @@ internal class PrinterSheets(private val host: MainActivity) {
         }
     }
 
+    /** The filament ran out and new filament is in the same tool. */
+    fun load() {
+        val status = host.watch.status ?: return
+        val out = status.runout ?: return over()
+        if (out.busy || host.watch.changing) return
+        if (!out.refilled) { ui.tell("Tool ${out.head} is still empty", "Push new filament into Tool ${out.head} until it stops. Then come back and tap Load."); return }
+        ui.list("Load Tool ${out.head} and continue?", "Use the same kind of filament as before. The printer loads it${heat(out)}, pushes some of it out at the back and continues the print.\n\nKeep your hands out of the printer.", listOf(
+            Ui.Item("Load and continue", icon = R.drawable.ic_play) { host.watch.refill(out.head, null, status.file) }, Ui.Item("Not yet", icon = R.drawable.ic_back) {}))
+    }
+    private fun heat(out: Runout) = out.celsius?.let { " at $it°" }.orEmpty()
+    private fun over() { ui.tell("Nothing to load", "The printer doesn’t wait for filament any more.") }
+
+    /** The other tools that can finish the print, for the list and for the card on the home screen. */
+    fun others(out: Runout) = ((1..4) - out.head).filter { it in out.filled }.partition { out.refusal(it, mine.spools, host.watch.material) == null }
+    fun other(out: Runout, to: Int): Ui.Item {
+        val spool = Limits.on(to, mine.spools)
+        val file = host.watch.status?.file.orEmpty()
+        return Ui.Item("Switch to Tool $to", spool?.title?.ifEmpty { null } ?: "The printer doesn’t say what is loaded", listOf(spool?.hex ?: "#9A9FAA")) {
+            ui.list("Continue with Tool $to?", (if (spool?.material.isNullOrBlank()) "The printer doesn’t say what is loaded there. It has to be the same kind of filament as before.\n\n" else "") +
+                "Everything that Tool ${out.head} still had to print gets the filament from Tool $to. The printer heats it${out.celsius?.let { " to $it°" }.orEmpty()}, which can take a few minutes, and continues.\n\nKeep your hands out of the printer.", listOf(
+                Ui.Item("Switch and continue", icon = R.drawable.ic_play) { host.watch.refill(out.head, to, file) }, Ui.Item("Not yet", icon = R.drawable.ic_back) {}))
+        }
+    }
+    fun switch() {
+        val out = host.watch.status?.let { it.runout ?: return over() } ?: return
+        if (out.busy || host.watch.changing) return
+        val (good, bad) = others(out)
+        val why = bad.mapNotNull { out.refusal(it, mine.spools, host.watch.material) }.joinToString("\n")
+        if (good.isEmpty()) ui.tell("No other tool fits", why.ifEmpty { "The other tools are empty." } + "\n\nPut new filament into Tool ${out.head} and load it.")
+        else ui.list("Continue with another tool", why.ifEmpty { null }, good.map { other(out, it) })
+    }
+
     /** Which plate lies on the printer. It stays that way for the next models. */
     fun plate(family: String, then: () -> Unit) {
         val known = mine.cool(family)

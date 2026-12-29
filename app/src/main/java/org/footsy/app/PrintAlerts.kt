@@ -23,10 +23,10 @@ import kotlin.concurrent.thread
 import kotlin.math.roundToInt
 
 /** Something about a print that is worth a sound. */
-internal data class PrintNews(val title: String, val text: String) {
+internal data class PrintNews(val title: String, val text: String, val runout: Runout? = null) {
     companion object {
-        /** What happened since the last look at the print [file], which was [before]. Null when there is nothing to tell. */
-        fun between(before: State, now: PrinterStatus, file: String): PrintNews? {
+        /** What happened since the last look at the print [file], which was [before]. Null when there is nothing to tell. [knew] means that a runout is no news. */
+        fun between(before: State, now: PrinterStatus, file: String, knew: Boolean = false): PrintNews? {
             val name = JobName.title(file)
             val why = now.message.trim().lineSequence().firstOrNull().orEmpty().take(160)
             return when {
@@ -37,6 +37,7 @@ internal data class PrintNews(val title: String, val text: String) {
                 now.state == State.FAILED || now.state == State.NOT_READY -> PrintNews("Your print stopped with a problem", why.ifEmpty { "Look at the printer’s screen." })
                 // The printer was restarted or cleared before the next look. How the print went is not known.
                 now.state == State.IDLE -> PrintNews("Your print has ended", "$name is no longer printing. Look at the printer.")
+                now.runout != null -> if (knew) null else PrintNews("Tool ${now.runout.head} ran out of filament", "$name waits for you. Put in new filament and load it, or continue with another tool.", now.runout)
                 now.state == State.PAUSED && before == State.PRINTING -> PrintNews("Your print is paused", why.ifEmpty { "$name waits for you. Look at the printer." })
                 else -> null
             }
@@ -57,6 +58,8 @@ class PrintAlerts : Service() {
     private var address: String? = null
     private var file: String? = null
     private var state = State.PRINTING
+    /** How long the print had run when its filament ran out. It stands still during a pause, so another number means another runout. */
+    private var empty: Double? = null
     private var about: PrintFile? = null
     private var picture: Bitmap? = null
     private var looking = false
@@ -118,7 +121,8 @@ class PrintAlerts : Service() {
         // While Klipper reconnects it is not ready for a moment, so look twice before raising an alarm.
         if (now.state == State.NOT_READY && old != null && ++doubts < 3) return next(QUICK / 2, true)
         doubts = 0
-        if (old != null) PrintNews.between(state, now, old)?.let(::tell)
+        if (old != null) PrintNews.between(state, now, old, empty.let { it != null && now.elapsed - it < 2 })?.let(::tell)
+        empty = now.elapsed.takeIf { now.runout != null }
         if (!now.active) {
             // Right after a start the printer may not say yet that it prints.
             if (old == null && answered - since < PATIENCE) return next(QUICK)
@@ -131,7 +135,7 @@ class PrintAlerts : Service() {
         val left = now.left(about?.estimate)
         val percent = (now.progress * 100).roundToInt()
         // Android hides the second line behind the bar until the notification is opened, so the time comes first.
-        val title = listOfNotNull(if (now.state == State.PAUSED) "Paused" else left?.let { "${duration(it)} left" }, JobName.title(now.file)).joinToString("  ·  ")
+        val title = listOfNotNull(if (now.runout != null) "Out of filament" else if (now.state == State.PAUSED) "Paused" else left?.let { "${duration(it)} left" }, JobName.title(now.file)).joinToString("  ·  ")
         notices.notify(PROGRESS, progress(title, "$percent% done", percent))
         // The end is near, so stay awake for it. Before that a phone that lies still only wakes up now and then.
         val near = now.state == State.PRINTING && left != null && left < NEAR
@@ -179,7 +183,11 @@ class PrintAlerts : Service() {
         if (visible?.invoke() == true) return
         notices.notify(NEWS, Notification.Builder(this, ALERTS).setSmallIcon(R.drawable.ic_printer).setContentTitle(news.title).setContentText(news.text)
             .setStyle(Notification.BigTextStyle().bigText(news.text)).setLargeIcon(picture).setContentIntent(open()).setAutoCancel(true)
-            .setCategory(Notification.CATEGORY_STATUS).setColor(PINK).build())
+            .setCategory(Notification.CATEGORY_STATUS).setColor(PINK).apply {
+                // These only open the question in Footsy. Nothing reaches the printer from here, not even by a tap in the pocket.
+                if (news.runout != null) for ((i, name) in listOf("Load", "Switch tool").withIndex())
+                    addAction(Notification.Action.Builder(null, name, open(i + 1)).build())
+            }.build())
     }
 
     private fun progress(title: String, text: String, percent: Int?) = Notification.Builder(this, FOLLOW).setSmallIcon(R.drawable.ic_printer)
@@ -191,10 +199,12 @@ class PrintAlerts : Service() {
             if (Build.VERSION.SDK_INT >= 31) setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE)
         }.build()
 
-    private fun open() = PendingIntent.getActivity(this, 3, Intent(this, MainActivity::class.java).setAction(SHOW_DEVICE), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+    /** [ask] is what to ask about a runout right away: 1 to load, 2 to switch. */
+    private fun open(ask: Int = 0) = PendingIntent.getActivity(this, 3 + ask, Intent(this, MainActivity::class.java).setAction(SHOW_DEVICE).putExtra(ASK, ask), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
 
     companion object {
         private const val PINK = 0xFFC2005D.toInt()
+        const val ASK = "ask"
         const val SHOW_DEVICE = "org.footsy.app.DEVICE"
         internal const val PROGRESS = 1
         internal const val NEWS = 2

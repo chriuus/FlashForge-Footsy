@@ -77,6 +77,23 @@ class PrintAgainTest {
         // Once is enough, and going on is no news.
         for ((a, b) in listOf(paused to paused, printing to printing, paused to printing)) assertNull(news(a, b))
         for (state in listOf(printing, paused, PrinterStatus.State.FINISHED, PrinterStatus.State.FAILED)) assertNull(news(printing, state, "other.gcode"))
+        // A runout is news of its own, also when the pause was already known. Told once.
+        val out = PrinterStatus(paused, file, runout = Runout(1, 235, false, setOf(2)))
+        for (before in listOf(printing, paused)) {
+            assertEquals("Tool 1 ran out of filament", PrintNews.between(before, out, file)!!.title)
+            assertNull(PrintNews.between(before, out, file, true))
+        }
+    }
+
+    @Test fun knowsWhichToolCanTakeOver() {
+        val out = Runout(1, 235, false, setOf(2, 3, 4))
+        val spools = mapOf(2 to Spool("#FFEB3B", "PLA+", "SUNLU", head = 2), 3 to Spool(null, head = 3), 4 to Spool("#FFFFFF", "ABS", head = 4))
+        for (to in listOf(2, 3)) for (material in listOf("PLA", null)) assertNull(out.refusal(to, spools, material))
+        assertNotNull(out.refusal(2, spools, "PETG")); assertNotNull(out.refusal(4, spools, "PLA")); assertNotNull(out.refusal(1, spools, null))
+        assertNotNull(out.copy(celsius = 255).refusal(2, spools, null)); assertNotNull(out.copy(filled = setOf(3)).refusal(2, spools, "PLA"))
+        // The tool map is turned around, but the spool stays on its toolhead.
+        assertNotNull(out.refusal(2, mapOf(1 to Spool("#FFFFFF", "PETG", head = 2)), "PLA"))
+        assertEquals("PLA", Runout.material("PLA;PLA; \"PLA\"")); assertNull(Runout.material("PLA;PETG")); assertNull(Runout.material(null)); assertNull(Runout.material(";"))
     }
 
     @Test fun keepsWhatItKnowsAboutASentFile() {

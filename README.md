@@ -26,6 +26,7 @@ Footsy is an Android app for Flashforge Creator 5 owners who run [OpenCreator](h
 - **Fits your plate.** Move, turn, resize, copy or leave out models. Plates made for larger printers are rearranged.
 - **Shows the camera.** Live video on the home screen or full screen.
 - **Controls the print.** Pause, cancel, skip a failed part, speed, flow, temperatures, part fan and light.
+- **Helps when a spool runs out.** You get an alert, then load new filament or continue with another tool from your phone.
 - **Tells you when it's done.** Get an alert when a print is finished, paused or stopped with a problem, also while Footsy is closed.
 - **Records timelapses.** The printer makes the video. Watch it in the print history and save it to your phone.
 - **Prints again.** The print history shows past prints with picture and result. Footsy can start its own files again without slicing, after checking the file and the spools.
@@ -69,7 +70,7 @@ Footsy has no ads, tracking or account of its own. It talks only to your printer
 - In prints with several tools, a changed speed or flow goes back to 100% at the next tool change.
 - A part with a tool change inside it can't be skipped.
 - Footsy doesn't check whether enough filament is left on a spool.
-- Alerts with Footsy closed come only from the Creator 5 AI plugin.
+- Alerts about a print that looks wrong come only from the Creator 5 AI plugin while Footsy is closed.
 
 ## Help and development
 

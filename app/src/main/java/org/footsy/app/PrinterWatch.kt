@@ -19,7 +19,9 @@ internal data class PrinterStatus(val state: State, val file: String = "", val p
                                   /** The toolhead in use, 1 to 4. */
                                   val head: Int? = null,
                                   /** The part cooling fan comes first when there is one. */
-                                  val fans: List<Fan> = emptyList()) {
+                                  val fans: List<Fan> = emptyList(),
+                                  /** The print is paused because this filament ran out. */
+                                  val runout: Runout? = null) {
     enum class State { IDLE, PRINTING, PAUSED, FINISHED, CANCELED, FAILED, NOT_READY }
     /** [head] is the toolhead, 1 to 4, or 0 for the bed. */
     data class Heat(val now: Double, val target: Double, val head: Int = 0)
@@ -32,8 +34,8 @@ internal data class PrinterStatus(val state: State, val file: String = "", val p
     val under get() = layer?.let { it >= 1 } ?: (elapsed > 0)
 }
 
-/** What the printer knows about a file: Orca's time estimate and the picture inside it. */
-internal data class PrintFile(val name: String, val estimate: Double?, val picture: ByteArray?)
+/** What the printer knows about a file: Orca's time estimate, the picture inside it and its material, if there is only one. */
+internal data class PrintFile(val name: String, val estimate: Double?, val picture: ByteArray?, val material: String? = null)
 
 /**
  * Follows the printer while Footsy is on the screen. It only asks for status, one question at a time,
@@ -42,6 +44,9 @@ internal data class PrintFile(val name: String, val estimate: Double?, val pictu
 internal class PrinterWatch(private val mine: MyPrinter, private val changed: () -> Unit, private val spoolsRead: () -> Unit,
                             private val alarm: () -> Unit, private val failed: (String) -> Unit) {
     var status: PrinterStatus? = null
+        private set
+    /** The status is from after Footsy came back to the screen, not from before. */
+    var fresh = false
         private set
     /** Why there is no status. */
     var problem: String? = null
@@ -55,6 +60,10 @@ internal class PrinterWatch(private val mine: MyPrinter, private val changed: ()
     val order get() = pending
     /** The speed, the light or something like it is being changed. */
     val changing get() = busy
+    /** What the printer does after filament ran out, in words. Null when Footsy did not just ask for it. */
+    val refilling get() = refill
+    /** What the running print was sliced for. */
+    val material get() = file?.takeIf { it.name == status?.file }?.material
     private var aiAfter = 0L
     private var missed = 0
     /** Seconds left, estimated from the progress and the speed it runs at now. */
@@ -70,6 +79,7 @@ internal class PrinterWatch(private val mine: MyPrinter, private val changed: ()
     fun start() {
         if (running) return
         running = true
+        fresh = false
         spoolsAfter = 0
         current = this
         trouble?.let { trouble = null; failed(it) }
@@ -102,6 +112,12 @@ internal class PrinterWatch(private val mine: MyPrinter, private val changed: ()
     /** [file] is the running print, or null when the printer is free. The same goes for [fan]. */
     fun heat(head: Int?, celsius: Int, file: String?) = change { it.heat(head, celsius, file) }
     fun fan(percent: Int, file: String?) = change { it.fan(percent, file) }
+    /** Goes on after the filament on [out] ran out, with new filament there or with the tool [to]. */
+    fun refill(out: Int, to: Int?, file: String) {
+        if (pending != null || busy || mine.address == null) return
+        refill = if (to == null) "Loading Tool $out" else "Switching to Tool $to"
+        change { it.refill(out, to, file) }
+    }
     private fun change(work: (PrinterLink) -> Unit) {
         if (pending != null || busy || mine.address == null) return
         busy = true
@@ -117,6 +133,7 @@ internal class PrinterWatch(private val mine: MyPrinter, private val changed: ()
             Handler(Looper.getMainLooper()).post {
                 pending = null
                 busy = false
+                refill = null
                 trouble = result.exceptionOrNull()?.let { (it as? PrinterProblem)?.message ?: "The printer did not answer." }
                 current?.let { it.stop(); it.start(); it.changed() }
             }
@@ -143,6 +160,7 @@ internal class PrinterWatch(private val mine: MyPrinter, private val changed: ()
                 if (turn != round) return@post
                 result.onSuccess { (now, spools, about, image, check) ->
                     status = now
+                    fresh = true
                     problem = null
                     missed = 0
                     if (!now.active) { ai = null; aiAfter = 0 }
@@ -180,6 +198,7 @@ internal class PrinterWatch(private val mine: MyPrinter, private val changed: ()
         var current: PrinterWatch? = null
         var pending: Order? = null
         var busy = false
+        var refill: String? = null
         var trouble: String? = null
         var warned: String? = null
     }

@@ -44,6 +44,13 @@ class PrinterSendTest {
         var loaded = listOf("PETG-HF", "PLA+", "", "ABS")
         var map = listOf(0, 1, 2, 3)
         var frames = """{"enable":true,"park":{"enable":false}}"""; var hyper = "false"
+        /** As a real Creator 5 reported it on 2026-12-29 after T0 ran out. */
+        var paused = true; var reason = "runout"; var ran = 0; var asked = 0; var temp = "235.0"; var docked = 0; var active = "0"
+        var full = listOf(false, true, true, true)
+        var types = "PLA;PLA;PLA;PLA"; var macros = listOf("_OC_RUNOUT_LOAD_CONTINUE", "_OC_RUNOUT_SWITCH")
+        val runout get() = """"pause_resume":{"is_paused":$paused},"idle_timeout":{"state":"$idle"},"gcode_macro RESUME":{"state":{"reason":"$reason","tool":$ran,"temps":[235.0,0.0,0.0,0.0]},"parked":false},
+            "gcode_macro C5_FILAMENT_RUNOUT":{"tool":$asked,"temp":$temp,"docked":$docked},"creator5_toolchanger":{"active_tool":$active,"busy":$busy},"filament_switch_sensor extruder_tool_start":{},
+            ${full.withIndex().joinToString { (i, on) -> "\"filament_switch_sensor extruder${i}_tool_start\":{\"filament_detected\":$on}" }}"""
         var speed = "1.0"; var light: String? = "[[0.0,0.0,0.0,1.0]]"
         var script: (String) -> Pair<Int, String>? = {
             if (it.startsWith("M220 S")) speed = "${it.substring(6).toInt() / 100.0}"
@@ -60,7 +67,10 @@ class PrinterSendTest {
             r.line.startsWith("POST /printer/print/start ") -> start()
             r.line.startsWith("POST /printer/print/") -> order(r.line.split(' ')[1].substringAfterLast('/'))
             r.line.startsWith("GET /server/files/metadata?filename=$name ") ->
-                if (size < 0) 404 to "{}" else 200 to """{"result":{"size":$size,"modified":$modified,"filename":"$name"}}"""
+                if (size < 0) 404 to "{}" else 200 to """{"result":{"size":$size,"modified":$modified,"filename":"$name","filament_type":"$types"}}"""
+            r.line.startsWith("GET /printer/objects/query?webhooks&print_stats&extruder&extruder1&extruder2&extruder3&pause_resume&") ->
+                200 to """{"result":{"status":{"webhooks":{"state":"$printer"},"print_stats":{"state":"$job","filename":"$file"},$runout,
+                    ${heat.filterKeys { it != "heater_bed" }.entries.joinToString { (k, v) -> "\"$k\":{\"temperature\":${if (v > 0 && k == "extruder") v else 25.0},\"target\":$v}" }}}}}"""
             r.line.startsWith("POST /printer/gcode/script ") -> script(JsonParser.parseString(r.body.decodeToString()).asJsonObject["script"].asString)
             r.line.startsWith("GET /printer/objects/query?webhooks&print_stats&exclude_object ") ->
                 200 to """{"result":{"status":{"webhooks":{"state":"$printer"},"print_stats":{"state":"$job","filename":"$file","info":{"current_layer":$layer,"total_layer":9}},
@@ -78,7 +88,7 @@ class PrinterSendTest {
             r.line.startsWith("GET /printer/objects/query?fan_generic%20fanM106 ") -> 200 to """{"result":{"status":{"fan_generic fanM106":{"speed":$fan}}}}"""
             r.line.startsWith("GET /printer/objects/query?gcode_macro%20TIMELAPSE_TAKE_FRAME&gcode_macro%20HYPERLAPSE ") ->
                 200 to """{"result":{"status":{"gcode_macro TIMELAPSE_TAKE_FRAME":$frames,"gcode_macro HYPERLAPSE":{"run":$hyper}}}}"""
-            r.line.startsWith("GET /printer/objects/list ") -> 200 to """{"result":{"objects":["AFC",${(0..3).joinToString { "\"AFC_lane extruder$it\"" }}]}}"""
+            r.line.startsWith("GET /printer/objects/list ") -> 200 to """{"result":{"objects":["AFC",${(0..3).joinToString { "\"AFC_lane extruder$it\"" }},${macros.joinToString { "\"gcode_macro $it\"" }}]}}"""
             r.line.startsWith("GET /printer/objects/query?AFC ") -> 200 to """{"result":{"status":{"AFC":{"lanes":[${(0..3).joinToString { "\"extruder$it\"" }}]}}}}"""
             r.line.startsWith("GET /printer/objects/query?AFC_lane") -> 200 to """{"result":{"status":{${(0..3).joinToString {
                 "\"AFC_lane extruder$it\":{\"load\":true,\"map\":[\"T${map[it]}\"],\"material\":\"${loaded[it]}\",\"color\":\"#112233\"}" }}}}}"""
@@ -384,6 +394,66 @@ class PrinterSendTest {
         job = "standby"; link.fan(50, null); assertEquals("0.5", fan)
         fan = null; unsent("does not report this fan") { link.fan(20, null) }
         for (bad in listOf(-1, 101)) assertThrows(IllegalArgumentException::class.java) { link.fan(bad, null) }
+    }
+
+    private fun Fake.ranOut() { running(); job = "paused"; loaded = listOf("", "PLA+", "PLA+", "PETG") }
+
+    @Test fun goesOnAfterARunoutWithTheMacrosOfThePrinter() = printer { link ->
+        ranOut()
+        script = { job = "printing"; 200 to """{"result":"ok"}""" }
+        // Loading needs new filament in the same tool.
+        unsent("doesn’t feel filament in Tool 1") { link.refill(1, null, name) }
+        full = listOf(true, true, true, true); link.refill(1, null, name)
+        ranOut(); link.refill(1, 2, name)
+        ranOut(); docked = 1; active = "null"; link.refill(1, 3, name)
+        assertEquals(listOf("_OC_RUNOUT_LOAD_CONTINUE", "_OC_RUNOUT_SWITCH TO=1", "_OC_RUNOUT_SWITCH TO=2"), scripts)
+        for ((out, to) in listOf(0 to null, 5 to null, 1 to 1, 1 to 0, 1 to 5)) assertThrows(IllegalArgumentException::class.java) { link.refill(out, to, name) }
+        assertEquals(3, posts.size)
+    }
+
+    @Test fun refusesEveryUnclearRunout() = printer { link ->
+        ranOut()
+        full = listOf(true, true, false, true)
+        fun refused(part: String, to: Int? = 2, out: Int = 1) = unsent(part) { link.refill(out, to, name) }
+        refused("Tool 3 is empty", 3); refused("Tool 4 has PETG, but this print needs PLA", 4)
+        // Several materials in the file: the temperature decides.
+        types = "PLA;PETG"; temp = "205.0"; refused("Tool 4 has PETG, but this print runs at 205°", 4); temp = "250.0"; refused("Tool 2 has PLA+, but this print runs at 250°"); temp = "235.0"; types = "PLA"
+        refused("doesn’t wait for filament in Tool 2", 3, 2)
+        file = "other.gcode"; refused("doesn’t wait"); file = name
+        job = "printing"; refused("doesn’t wait"); job = "paused"
+        reason = ""; refused("doesn’t wait"); reason = "runout"
+        // The tool changer is between two tools after an older runout.
+        paused = false; refused("doesn’t wait"); paused = true
+        active = "null"; refused("doesn’t wait"); active = "1"; refused("doesn’t wait"); active = "0"
+        idle = "Printing"; refused("busy with it"); idle = "Ready"; busy = true; refused("busy with it"); busy = false
+        asked = 2; refused("busy with it"); asked = 0
+        heat["extruder1"] = 235.0; refused("busy with it"); heat["extruder1"] = 0.0
+        for (bad in listOf("0", "40.0", "null", "330.0")) { temp = bad; refused("how hot") }; temp = "235.0"
+        macros = listOf("_OC_RUNOUT_SWITCH"); unsent("version of OpenCreator") { link.refill(1, null, name) }
+        printer = "shutdown"; refused("doesn’t wait")
+        assertTrue(posts.isEmpty())
+    }
+
+    @Test fun ordersAfterARunoutAreSentOnce() = printer { link ->
+        val look = PrinterLink.LOOK
+        PrinterLink.LOOK = 5
+        try {
+            ranOut()
+            // The macro answers, but the print stays paused.
+            script = { 200 to """{"result":"ok"}""" }
+            problem("did not continue") { link.refill(1, 2, name) }
+            script = { null }
+            problem("did not confirm") { link.refill(1, 2, name) }
+            // Heating takes longer than an answer may. The printer is still at it.
+            script = { heat["extruder1"] = 235.0; null }
+            link.refill(1, 2, name)
+            heat["extruder1"] = 0.0
+            script = { job = "printing"; null }
+            link.refill(1, 2, name); ranOut()
+            script = { 400 to """{"error":{"message":"T1 is attached but the print paused with T0"}}""" }
+            problem("refused. T1 is attached") { link.refill(1, 2, name) }
+            assertEquals(5, posts.size)
+        } finally { PrinterLink.LOOK = look }
     }
 
     @Test fun aNewPrintStartsWithTheSlicedFlow() = printer { link ->

@@ -19,7 +19,7 @@ class MainActivity : Activity() {
     internal val recents by lazy { Recents(this) }
     internal val sheets by lazy { PrinterSheets(this) }
     internal val more by lazy { MoreSheets(this) }
-    internal val watch by lazy { PrinterWatch(mine, { home?.refreshPrinter(); follow() }, { model?.spoolsRead() }, { sheets.alarm() },
+    internal val watch by lazy { PrinterWatch(mine, { home?.refreshPrinter(); follow(); ask() }, { model?.spoolsRead() }, { sheets.alarm() },
         { ui.tell("That didn’t work", it) }) }
 
     internal data class Session(val project: Project, val export: CreatorExport?, val item: Recents.Item)
@@ -317,6 +317,14 @@ class MainActivity : Activity() {
     internal fun follow(started: Boolean = false) {
         val print = watch.status?.takeIf { it.active }
         if (print != null || started) PrintAlerts.follow(this, mine, print?.file)
+    }
+
+    /** A button on the notification about empty filament. The question waits until the printer has answered. */
+    private fun ask() {
+        val what = intent?.takeIf { it.action == PrintAlerts.SHOW_DEVICE }?.getIntExtra(PrintAlerts.ASK, 0) ?: 0
+        if (what == 0 || !watch.fresh) return
+        intent.removeExtra(PrintAlerts.ASK)
+        if (what == 1) sheets.load() else sheets.switch()
     }
 
     private var unregisterBack: (() -> Unit)? = null

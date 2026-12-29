@@ -72,7 +72,7 @@ internal class HomeScreen(private val host: MainActivity) : ScrollView(host) {
         val mine = host.mine
         val watch = host.watch
         val status = watch.status
-        val key = listOf(mine.address, status, watch.problem, mine.spools, watch.left?.let(::duration), watch.picture, watch.ai, watch.order, watch.changing, mine.alerts)
+        val key = listOf(mine.address, status, watch.problem, mine.spools, watch.left?.let(::duration), watch.picture, watch.ai, watch.order, watch.changing, watch.refilling, watch.material, mine.alerts)
         if (key == shown) return
         shown = key
         above.removeAllViews()
@@ -87,7 +87,7 @@ internal class HomeScreen(private val host: MainActivity) : ScrollView(host) {
             null -> if (watch.problem == null) "Checking" to look.soft else "Offline" to look.soft
             State.IDLE -> "Ready" to look.good
             State.PRINTING -> "Printing" to look.accent
-            State.PAUSED -> "Paused" to look.warn
+            State.PAUSED -> (if (status.runout == null) "Paused" else "Out of filament") to look.warn
             State.FINISHED -> "Finished" to look.good
             State.CANCELED -> "Canceled" to look.soft
             State.FAILED -> "Stopped with a problem" to look.warn
@@ -154,7 +154,7 @@ internal class HomeScreen(private val host: MainActivity) : ScrollView(host) {
     }
 
     private fun controls(s: PrinterStatus) = ui.column().apply {
-        host.watch.ai?.let { ai ->
+        host.watch.ai?.takeIf { s.runout == null }?.let { ai ->
             val (text, good) = when {
                 ai.raised -> "AI check: your print may have failed" to false
                 ai.error.isNotEmpty() -> "AI check has a problem" to false
@@ -165,6 +165,9 @@ internal class HomeScreen(private val host: MainActivity) : ScrollView(host) {
             add(ui.note(text, good).apply { setOnClickListener { host.sheets.ai() } }, 12)
         }
         val order = host.watch.order
+        val out = s.runout
+        if (host.watch.refilling != null) return@apply add(ui.busy(host.watch.refilling!!), 12)
+        if (order == null && out != null) return@apply runout(out)
         if (order != null) add(ui.busy(when (order) { Order.PAUSE -> "Pausing"; Order.RESUME -> "Resuming"; Order.CANCEL -> "Canceling" }), 12)
         else {
             val main = if (s.state == State.PAUSED) ui.button("Resume", icon = R.drawable.ic_play) { host.sheets.order(Order.RESUME) }
@@ -180,6 +183,25 @@ internal class HomeScreen(private val host: MainActivity) : ScrollView(host) {
             if (host.mine.alerts == null) add(ui.button("Tell me when it’s done", icon = R.drawable.ic_bell) { host.alerts(true, ::refreshPrinter) }, 10)
             if (host.sheets.skippable) add(ui.button("Skip a part", icon = R.drawable.ic_skip) { host.sheets.parts() }, 10)
         }
+    }
+
+    /** The same choices as on the printer's screen. A plain resume is missing, because the printer would go on with an empty nozzle. */
+    private fun LinearLayout.runout(out: Runout) {
+        val cancel = ui.button("Cancel the print", icon = R.drawable.ic_stop) { host.sheets.order(Order.CANCEL) }
+        if (out.busy) {
+            add(ui.busy("Tool ${out.head} ran out. The printer is working on it"), 12)
+            add(ui.text("If nothing happens for a few minutes, look at the printer’s screen.", 14, look.soft), 8)
+            add(cancel, 12)
+            return
+        }
+        add(ui.note("Tool ${out.head} ran out of filament", false), 12)
+        add(ui.text(if (out.refilled) "The printer feels the new filament. It is ready to load." else
+            "Push new filament into Tool ${out.head} until it stops. Then you can load it.", 15, look.soft), 10)
+        add(ui.button("Load and continue", Ui.Kind.MAIN, R.drawable.ic_play) { host.sheets.load() }.apply { ui.enable(this, out.refilled && !host.watch.changing) }, 12)
+        val (good, bad) = host.sheets.others(out)
+        good.forEachIndexed { i, to -> add(ui.item(host.sheets.other(out, to), {}), if (i == 0) 10 else 0) }
+        bad.forEach { to -> out.refusal(to, host.mine.spools, host.watch.material)?.let { add(ui.text(it, 14, look.soft), 8) } }
+        add(cancel, 10)
     }
 
     /** Nozzle, bed and fan, as on the printer's own screen. Amber means that it is being heated. */

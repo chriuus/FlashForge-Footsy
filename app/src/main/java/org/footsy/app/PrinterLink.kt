@@ -83,8 +83,8 @@ internal data class AiStatus(val printing: Boolean, val raised: Boolean, val dou
 /**
  * The only connection to the printer, OpenCreator through Moonraker. It reads status, history and camera, uploads a checked
  * file without starting it, starts exactly that file as a separate step, and pauses, resumes or cancels a print that
- * the user sees. The only G-code it can send leaves out one part of that print, sets its speed or switches the light.
- * It has no way to heat, move, configure or delete anything.
+ * the user sees. The only G-code it can send is one line at a time for that: leave out a part, set speed, flow, heat or part
+ * fan, switch the light, or go on after filament ran out. It has no way to write moves, configure or delete anything.
  */
 internal class PrinterLink(address: String) {
     private val host: String
@@ -105,7 +105,7 @@ internal class PrinterLink(address: String) {
     /** Loaded spools by tool number, 1 to 4. A tool that is missing is empty. */
     fun spools(): Map<Int, Spool> {
         val base = locate()
-        val names = result(base, OBJECTS)["objects"]?.takeIf { it.isJsonArray }?.asJsonArray.orEmpty().mapNotNull { it.text() }.toSet()
+        val names = objects(base)
         if ("AFC" !in names) throw PrinterProblem("The printer answered but did not report its spools. Check that it runs OpenCreator and has finished starting.")
         val lanes = query(base, listOf("AFC"))["AFC"].fields()["lanes"].list().mapNotNull { it.text() }
             .mapNotNull { lane -> listOf("AFC_lane $lane", "AFC_stepper $lane").firstOrNull { it in names } }.take(16)
@@ -113,17 +113,19 @@ internal class PrinterLink(address: String) {
         return parse(query(base, lanes))
     }
 
+    private fun objects(base: InetAddress) = result(base, OBJECTS)["objects"]?.takeIf { it.isJsonArray }?.asJsonArray.orEmpty().mapNotNull { it.text() }.toSet()
+
     /** What the printer is doing right now. */
     fun status(): PrinterStatus = progress(query(locate(), listOf("webhooks", "print_stats", "display_status", "virtual_sdcard",
-        BED) + HEADS + listOf("toolhead", "gcode_move", LIGHT) + FANS.keys))
+        BED) + HEADS + listOf("toolhead", "gcode_move", LIGHT) + FANS.keys + RUNOUT))
 
     /** The time estimate and picture of a file that the printer is working on. */
-    fun about(file: String): PrintFile {
+    fun about(file: String, picture: Boolean = true): PrintFile {
         val base = locate()
         val data = result(base, METADATA + encode(file), 404) ?: return PrintFile(file, null, null)
         val path = data["thumbnails"].list().map { it.fields() }.filter { (it["size"].number() ?: 0.0) in 1.0..LIMIT.toDouble() }
             .maxByOrNull { it["width"].number() ?: 0.0 }?.get("relative_path").text()
-        return PrintFile(file, data["estimated_time"].number()?.takeIf { it > 0 }, path?.let { picture(file, it) })
+        return PrintFile(file, data["estimated_time"].number()?.takeIf { it > 0 }, path?.takeIf { picture }?.let { picture(file, it) }, Runout.material(data["filament_type"].text()))
     }
 
     /** The picture inside [file], at the place that the printer named for it. */
@@ -374,6 +376,34 @@ internal class PrinterLink(address: String) {
         send("SET_FAN_SPEED FAN=${PART_FAN.substringAfter(' ')} SPEED=${percent / 100.0}", "fan speed") { now() == percent }
     }
 
+    /**
+     * Goes on with the print of [file] after the filament on [out], 1 to 4, ran out: with new filament there, or with the
+     * tool [to]. Both are OpenCreator's own macros, the ones behind the buttons on the printer's screen. They heat, purge, change
+     * the tool and go on by themselves. That can take longer than an answer may, so then the status counts.
+     */
+    fun refill(out: Int, to: Int?, file: String) {
+        require(out in 1..HEADS.size && (to == null || to in 1..HEADS.size && to != out))
+        fun now() = progress(query(locate(), listOf("webhooks", "print_stats") + HEADS + RUNOUT))
+        val before = now()
+        val wait = before.runout
+        if (before.file != file || wait == null || wait.head != out) no("The printer doesn’t wait for filament in Tool $out any more.")
+        if (wait.busy) no("The printer is busy with it. Wait a moment.")
+        if (wait.celsius == null || wait.celsius !in PRINTS) no("The printer doesn’t say how hot this print was. Use the printer’s screen.")
+        if (to == null) { if (!wait.refilled) no("The printer doesn’t feel filament in Tool $out yet. Push it in until it stops.") }
+        else wait.refusal(to, spools(), about(file, false).material)?.let { no(it) }
+        val macro = if (to == null) "_OC_RUNOUT_LOAD_CONTINUE" else "_OC_RUNOUT_SWITCH"
+        // Klipper answers an unknown command as if all were well.
+        if ("gcode_macro $macro" !in objects(locate())) no("This version of OpenCreator can’t do this from here. Use the printer’s screen.")
+        val unclear = "The printer did not confirm this yet. Look at the printer. Footsy did not send it twice."
+        val sure = try { script(if (to == null) macro else "$macro TO=${to - 1}", unclear); true } catch (_: StartUnclear) { false }
+        repeat(5) {
+            val after = runCatching { now() }.getOrNull()
+            if (after != null && after.file == file && (after.state == PrinterStatus.State.PRINTING || !sure && after.runout?.busy == true)) return
+            Thread.sleep(LOOK)
+        }
+        throw PrinterProblem(if (sure) "The printer did not continue the print. Look at its screen." else unclear)
+    }
+
     private fun no(why: String): Nothing = throw PrinterProblem("$why Nothing was sent.")
 
     /** The status with [more] in it. Refuses unless [file] is being printed, past its start and not paused. */
@@ -589,6 +619,13 @@ internal class PrinterLink(address: String) {
         private val HEADS = listOf("extruder", "extruder1", "extruder2", "extruder3")
         private const val FRAMES = "gcode_macro " + Extras.FRAME
         private const val CHANGER = "creator5_toolchanger"
+        /** What a runout leaves behind: how the print was paused, which tool it was and what the filament switches feel. */
+        private val RUNOUT = listOf("pause_resume", "idle_timeout", "gcode_macro RESUME", "gcode_macro C5_FILAMENT_RUNOUT", CHANGER) +
+            (0..3).map { "filament_switch_sensor extruder${it}_tool_start" } + "filament_switch_sensor extruder_tool_start"
+        /** The limits of OpenCreator's own loading macros. */
+        private val PRINTS = 150..320
+        /** Milliseconds between two looks after an order. */
+        internal var LOOK = 1000L
         private const val PART_FAN = "fan_generic fanM106"
         /** Names as on the printer's screen, but with toolheads counted from 1. The chamber fans exist on the Pro only. */
         private val FANS = linkedMapOf(PART_FAN to "Part cooling", "fan_generic heat_ctl_fan" to "Heat control", "fan_generic pcb_fan" to "Mainboard",
@@ -705,7 +742,29 @@ internal class PrinterLink(address: String) {
                 status[LIGHT].fields()["color_data"].list().firstOrNull().list().map { it.number() }.takeIf { it.size == 4 && null !in it }?.any { it!! > 0 },
                 factor("extrude_factor"), HEADS.indexOf(status["toolhead"].fields()["extruder"].text()).takeIf { it >= 0 }?.plus(1),
                 FANS.mapNotNull { (key, name) -> status[key].fields().let { fan -> fan["speed"].number()?.let {
-                    PrinterStatus.Fan(name, Math.round(it.coerceIn(0.0, 1.0) * 100).toInt(), fan["rpm"].number()?.let { r -> Math.round(r).toInt() }, key == PART_FAN) } } })
+                    PrinterStatus.Fan(name, Math.round(it.coerceIn(0.0, 1.0) * 100).toInt(), fan["rpm"].number()?.let { r -> Math.round(r).toInt() }, key == PART_FAN) } } },
+                if (state == PrinterStatus.State.PAUSED) runout(status) else null)
+        }
+
+        /** OpenCreator pauses with the reason "runout" and then parks the tool. The macro that asks what to do keeps the details. */
+        private fun runout(status: JsonObject): Runout? {
+            // Without this a tool change on the way to another spool looks like a pause, with the reason of an older one.
+            if (!status["pause_resume"].fields()["is_paused"].flag()) return null
+            val pause = status["gcode_macro RESUME"].fields()["state"].fields()
+            if (pause["reason"].text() != "runout") return null
+            val tool = pause["tool"].number()?.toInt()?.takeIf { it in HEADS.indices } ?: return null
+            val asks = status["gcode_macro C5_FILAMENT_RUNOUT"].fields().takeIf { it["tool"].number()?.toInt() == tool }
+            val changer = status[CHANGER].fields()
+            val temps = pause["temps"].list().map { it.number() ?: 0.0 }
+            // Before a switch the other nozzle heats up, and nothing moves meanwhile.
+            val heating = HEADS.withIndex().any { (i, name) -> status[name].fields().let { h ->
+                val target = h["target"].number() ?: 0.0
+                target > (temps.getOrNull(i) ?: 0.0) + 1 && (h["temperature"].number() ?: 0.0) < target - 2 } }
+            val busy = asks == null || heating || changer["busy"].flag() || status["idle_timeout"].fields()["state"].text() == "Printing"
+            // Somebody took the tool off. Resuming then fails with an explanation from the printer.
+            if (!busy && asks?.get("docked").number() != 1.0 && changer["active_tool"].number()?.toInt() != tool) return null
+            return Runout(tool + 1, asks?.get("temp").number()?.takeIf { it > 0 }?.let { Math.round(it).toInt() }, busy, HEADS.indices.filter { i ->
+                listOfNotNull("extruder$i", "extruder".takeIf { i == 0 }).any { status["filament_switch_sensor ${it}_tool_start"].fields()["filament_detected"].flag() } }.map { it + 1 }.toSet())
         }
 
         internal fun parts(status: JsonObject): PrintParts {

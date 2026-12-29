@@ -16,6 +16,10 @@ class AlertsTest : InstrumentationTestCase() {
     @Volatile private var state = "printing"
     @Volatile private var progress = .5
     @Volatile private var ready = "ready"
+    @Volatile private var more = ""
+    @Volatile private var elapsed = 100
+    private val ranOut = ""","pause_resume":{"is_paused":true},"idle_timeout":{"state":"Ready"},"creator5_toolchanger":{"active_tool":0,"busy":false},"gcode_macro RESUME":{"state":{"reason":"runout","tool":0,"temps":[235.0,0,0,0]}},
+        "gcode_macro C5_FILAMENT_RUNOUT":{"tool":0,"temp":235.0,"docked":0},"filament_switch_sensor extruder0_tool_start":{"filament_detected":true},"filament_switch_sensor extruder1_tool_start":{"filament_detected":true}""".replace("\n", "")
     private val file = "Footsy-Frog-Plate-1-1228-160800.gcode"
 
     private fun serve(server: ServerSocket) = thread(isDaemon = true) {
@@ -27,7 +31,7 @@ class AlertsTest : InstrumentationTestCase() {
                 while (!lines.readLine().isNullOrEmpty()) Unit
                 seen.add(first)
                 val out = (when {
-                    "webhooks" in first -> """{"result":{"status":{"webhooks":{"state":"$ready"},"print_stats":{"state":"$state","filename":"$file","print_duration":100},"virtual_sdcard":{"progress":$progress},"display_status":{"progress":$progress}}}}"""
+                    "webhooks" in first -> """{"result":{"status":{"webhooks":{"state":"$ready"},"print_stats":{"state":"$state","filename":"$file","print_duration":$elapsed},"virtual_sdcard":{"progress":$progress},"display_status":{"progress":$progress}$more}}}"""
                     "/server/files/metadata?" in first -> """{"result":{"size":5,"modified":5.5,"estimated_time":7200}}"""
                     else -> """{"result":{"objects":[]}}"""
                 }).toByteArray()
@@ -71,6 +75,35 @@ class AlertsTest : InstrumentationTestCase() {
             wait("pause") { text(2)?.startsWith("Your print is paused") == true }
             state = "printing"
             wait("resumed") { text(2) == null }
+            // Empty filament offers what the printer's screen offers. The buttons only ask, so nothing is sent.
+            more = ranOut; state = "paused"
+            wait("runout") { text(2)?.startsWith("Tool 1 ran out of filament") == true && text(1)?.startsWith("Out of filament") == true }
+            val news = notices.activeNotifications.first { it.id == 2 }.notification
+            assertEquals(listOf("Load", "Switch tool"), news.actions.map { it.title.toString() })
+            notices.cancel(2)
+            SystemClock.sleep(900)
+            assertNull(text(2))
+            // It ran out again before the next look saw it printing.
+            elapsed = 150
+            wait("second runout") { text(2)?.startsWith("Tool 1 ran out") == true }
+            val monitor = instrumentation.addMonitor(MainActivity::class.java.name, null, false)
+            instrumentation.runOnMainSync { news.actions[0].actionIntent.send() }
+            screen = instrumentation.waitForMonitorWithTimeout(monitor, 10_000) as? MainActivity ?: screen
+            wait("question") { instrumentation.uiAutomation.rootInActiveWindow?.findAccessibilityNodeInfosByText("Load Tool 1 and continue?")?.isNotEmpty() == true }
+            assertEquals(1, screen.watch.status?.runout?.head)
+            // Footsy still waits in the background and remembers a print that was fine.
+            more = ""; state = "printing"
+            wait("prints") { screen.watch.status?.state == PrinterStatus.State.PRINTING }
+            instrumentation.uiAutomation.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_HOME)
+            wait("background") { PrintAlerts.visible == null && text(2) == null }
+            more = ranOut; state = "paused"; elapsed = 200
+            wait("third runout") { text(2)?.startsWith("Tool 1 ran out") == true }
+            val again = notices.activeNotifications.first { it.id == 2 }.notification
+            instrumentation.runOnMainSync { again.actions[1].actionIntent.send() }
+            wait("other tools") { instrumentation.uiAutomation.rootInActiveWindow?.findAccessibilityNodeInfosByText("Continue with another tool")?.isNotEmpty() == true }
+            leave()
+            more = ""; state = "printing"
+            wait("goes on again") { text(1)?.contains("60%") == true && text(1)?.startsWith("Out") == false }
             // Klipper is away for one look only.
             ready = "startup"; SystemClock.sleep(80); ready = "ready"
             SystemClock.sleep(400)
