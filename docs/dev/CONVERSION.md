@@ -53,7 +53,7 @@ python3 -B engine/pack_target.py "$PROFILES" private/creator-assets/creator-targ
 ./gradlew --offline -PlocalCreator=true assembleDebug assembleDebugAndroidTest testDebugUnitTest lintDebug
 ```
 
-Add `-PlocalSlicer=true` to include the [locally built engine](../engine/README.md) and show **Slice plate** on ARM64 devices with Android 10 or later.
+Add `-PlocalSlicer=true` to include the [locally built engine](../../engine/README.md) and show **Slice plate** on ARM64 devices with Android 10 or later.
 
 `$ORCA` is a checkout of the OrcaSlicer revision that the engine is built from. This optional argument adds Orca’s PLA and PETG brand profiles for the Creator 5. The packer copies only a fixed list of numeric settings, such as temperature, flow and fan, and skips profiles outside the limits of the safety check. G-code, retraction and purge settings stay with the reviewed profile.
 
@@ -61,7 +61,7 @@ Add `-PlocalSlicer=true` to include the [locally built engine](../engine/README.
 
 The packer requires a new output file. Keep this directory limited to the one JSON file. The opt-in debug APK embeds its contents. Do not publish private builds or local profile data. Android 10 or later is required for the Downloads write path. The source and output are distinct, and an input change since opening requires reopening. The file provider controls its own storage. Choose local files to stay offline.
 
-The separate [instrumentation build](../engine/README.md) accepts a private conversion job over USB. Use `python3 -B engine/convert_fixture.py SOURCE TARGET_JSON NEW_OUTPUT --serial "$ANDROID_SERIAL"`. Inspect the result independently before any engine test. The native test is separate from the conversion operation.
+The separate [instrumentation build](../../engine/README.md) accepts a private conversion job over USB. Use `python3 -B engine/convert_fixture.py SOURCE TARGET_JSON NEW_OUTPUT --serial "$ANDROID_SERIAL"`. Inspect the result independently before any engine test. The native test is separate from the conversion operation.
 
 ## Evidence
 

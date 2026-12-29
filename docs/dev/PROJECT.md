@@ -1,6 +1,6 @@
 # Footsy decision log
 
-Keep this file current when a product decision changes. Move implemented features into the README only after verifying them. Document a changed decision here with its reason, alternatives considered and test evidence.
+Keep this file current when a product decision changes. Describe a feature in the README only after verifying it. Document a changed decision here with its reason, alternatives considered and test evidence.
 
 ## The goal
 
@@ -58,7 +58,8 @@ Evidence on 2026-12-27: the checker accepted 24 earlier OpenCreator slices from 
 | Speed and light | OpenCreator’s touchscreen sends `M220` for the speed and `SET_LED` for `chamber_led`, and Footsy sends the same. The speed has six steps from 50 to 150%. The owner asked for 150%. It can ask for more plastic than the filament’s flow limit, so the choice says so. Orca writes `M220 S100` before every tool change (151 times in one sample) and has no way to bring the old speed back on Klipper, so in such prints a changed speed lasts only until the next change. Open: leaving those lines out of the sliced file would keep the speed, but the prime tower and the filament moves of a tool change would then follow it too. Used on a real print on 2026-12-28. |
 | Very detailed models | A plate with more triangles than the phone can show is simplified for the screen only. Orca gets every triangle. A 5.6 million triangle card that was refused before now opens. On the owner’s phone (Galaxy S25 Ultra, 2026-12-28) a made-up card of that size opened in under 10 seconds and sliced in just under 5 minutes, with about 1.1 GB of memory at the peak. |
 | Plate editing | Standard Orca editing on the phone: select several objects and drag them together, turn, resize and copy them, undo and redo, and turn printing on or off per object. Edits reach the converted file and mark an earlier slice as out of date. Implemented. Models that are off are left out of the copy, including their colors. Turning is around the upright axis only: laying a model on another side, mirroring, stretching one direction and arranging on demand are not built. The warning compares the real outlines from above. |
-| Flow, heat and fans | Modeled on HappyScreen, with Footsy’s own limits because OpenCreator’s are far wider (see SECURITY). Z offset and pressure advance are left out for now, as the owner asked. Klipper resets the flow at a tool change (`_handle_activate_extruder` in `gcode_move.py`). One value is chosen and sent once, instead of one command per tap. The owner used flow, nozzle, bed, fan and speed during a real print on 2026-12-28 and reported that all of them work. A changed part fan held for several minutes: that file sets the fan on only 16 of its 150 layers. |
+| Flow, heat and fans | Modeled on HappyScreen, with Footsy’s own limits because OpenCreator’s are far wider (see [SAFETY](SAFETY.md)). Z offset and pressure advance are left out for now, as the owner asked. Klipper resets the flow at a tool change (`_handle_activate_extruder` in `gcode_move.py`). One value is chosen and sent once, instead of one command per tap. The owner used flow, nozzle, bed, fan and speed during a real print on 2026-12-28 and reported that all of them work. A changed part fan held for several minutes: that file sets the fan on only 16 of its 150 layers. |
+| Shelved | On 2026-12-28 the owner set aside a warning for too little filament, a choice for faster prints, and keeping speed and flow through tool changes. Print speed stays as on HappyScreen. |
 | Failure detection | Footsy reads the status of the Creator 5 AI plugin (port 7180) during a print and warns once when it raises an alarm. It never changes the plugin’s settings, including photo sharing. Alerts with the app closed stay with the plugin and ntfy. |
 | Rows follow tools | A color is written on the project row of its chosen tool because Orca derives T numbers from rows. Recording the choice only in filament_map had no effect. |
 | Open development | Keep code and shareable fixtures in Git. Keep account data, machine addresses, private projects and signing material local. Maintain a separate desktop converter throughout. |
@@ -85,7 +86,7 @@ Looked at on the owner’s phone on 2026-12-27: Flash Studio 1.22.0 (its printer
 | More than four colors | Not seen | Not seen | Yes |
 | Real layer preview, any 3MF, no account | Not seen | Not seen | Yes |
 
-Next: timelapse. It needs commands that Footsy does not send today, so it needs a review against OpenCreator’s documentation first.
+Next: alerts when a print ends or fails while the app is closed. Timelapse comes later. It needs commands that Footsy does not send today, so it needs a review against OpenCreator’s documentation first.
 
 ## The intended phone workflow
 
@@ -99,7 +100,7 @@ Next: timelapse. It needs commands that Footsy does not send today, so it needs 
 
 ## Away from home
 
-Plan for an authenticated private route, such as a VPN through an existing home server. Keep the same phone-side slicing path. Validate the actual connection, camera and authorization separately. Never publish an open Moonraker endpoint. Fetch camera and printer status before remote approval. A lost connection after upload requires reconciliation with the printer before offering another start. A notification never authorizes changing a job.
+This works through a VPN. The owner used Footsy over a cell connection on 2026-12-28, with Tailscale on the phone and the printer’s home address, and the camera worked. Slicing stays on the phone. Never publish an open Moonraker endpoint. A lost connection after an upload requires checking the printer before offering another start. A notification never authorizes changing a job.
 
 ## Open questions
 
@@ -107,5 +108,4 @@ Plan for an authenticated private route, such as a VPN through an existing home 
 
 - Can the Android engine reproduce the desktop gradient and sublayer toolpaths within usable memory and time?
 - Which exact OpenCreator releases support the required inventory edits, lane mapping and Notower options on each model?
-- What remote connection and camera authentication should the first device integration support? Decide before implementing printer access.
 - Which shareable machine profiles and brand assets can ship? Confirm licensing and the public name before a public release.
