@@ -3,10 +3,12 @@ package org.footsy.app
 /**
  * Strength, brim and supports the way the user wants them for this model. Orca makes them; this only sets its own
  * options. A choice replaces what the file says, for the whole project and for single models in it. [walls] and
- * [infill], in percent, are null for what the file says.
+ * [infill], in percent, are null for what the file says. [bed] is the temperature of a cool plate, or null for a normal
+ * one. [timelapse] asks the printer for a picture at every layer. Both belong to the printer, so [MyPrinter.extras] adds them.
  */
 internal data class Extras(val brim: Brim = Brim.FILE, val support: Support = Support.FILE,
-                           val walls: Int? = null, val infill: Int? = null, val pattern: Pattern = Pattern.FILE) {
+                           val walls: Int? = null, val infill: Int? = null, val pattern: Pattern = Pattern.FILE,
+                           val bed: Int? = null, val timelapse: Boolean = false) {
     init { require((walls == null || walls in WALLS) && (infill == null || infill in 0..100)) }
 
     enum class Pattern(val title: String, val detail: String?, val value: String?) {
@@ -47,6 +49,12 @@ internal data class Extras(val brim: Brim = Brim.FILE, val support: Support = Su
         infill != null && key == INFILL || pattern != Pattern.FILE && (key == PATTERN || key == LINES))
 
     companion object {
+        /** Orca's names for the plates that Footsy slices for. */
+        const val COOL_PLATE = "Cool Plate"
+        const val NORMAL_PLATE = "Textured PEI Plate"
+        val COOL = listOf("cool_plate_temp", "cool_plate_temp_initial_layer")
+        /** The macro of Moonraker Timelapse. OpenCreator's guide has it in the layer change, on a line of its own. */
+        const val FRAME = "TIMELAPSE_TAKE_FRAME"
         const val WALL = "wall_loops"
         const val INFILL = "sparse_infill_density"
         private const val PATTERN = "sparse_infill_pattern"

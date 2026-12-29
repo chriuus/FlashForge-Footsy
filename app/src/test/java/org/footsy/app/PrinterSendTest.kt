@@ -43,6 +43,7 @@ class PrinterSendTest {
         /** Materials on the four toolheads. */
         var loaded = listOf("PETG-HF", "PLA+", "", "ABS")
         var map = listOf(0, 1, 2, 3)
+        var frames = """{"enable":true,"park":{"enable":false}}"""; var hyper = "false"
         var speed = "1.0"; var light: String? = "[[0.0,0.0,0.0,1.0]]"
         var script: (String) -> Pair<Int, String>? = {
             if (it.startsWith("M220 S")) speed = "${it.substring(6).toInt() / 100.0}"
@@ -75,6 +76,8 @@ class PrinterSendTest {
                 200 to """{"result":{"status":{"webhooks":{"state":"$printer"},"print_stats":{"state":"$job","filename":"$file","print_duration":$elapsed,"info":{"current_layer":$layer}},
                     "toolhead":{"extruder":"$head"},"creator5_toolchanger":{"busy":$busy}}}}"""
             r.line.startsWith("GET /printer/objects/query?fan_generic%20fanM106 ") -> 200 to """{"result":{"status":{"fan_generic fanM106":{"speed":$fan}}}}"""
+            r.line.startsWith("GET /printer/objects/query?gcode_macro%20TIMELAPSE_TAKE_FRAME&gcode_macro%20HYPERLAPSE ") ->
+                200 to """{"result":{"status":{"gcode_macro TIMELAPSE_TAKE_FRAME":$frames,"gcode_macro HYPERLAPSE":{"run":$hyper}}}}"""
             r.line.startsWith("GET /printer/objects/list ") -> 200 to """{"result":{"objects":["AFC",${(0..3).joinToString { "\"AFC_lane extruder$it\"" }}]}}"""
             r.line.startsWith("GET /printer/objects/query?AFC ") -> 200 to """{"result":{"status":{"AFC":{"lanes":[${(0..3).joinToString { "\"extruder$it\"" }}]}}}}"""
             r.line.startsWith("GET /printer/objects/query?AFC_lane") -> 200 to """{"result":{"status":{${(0..3).joinToString {
@@ -175,6 +178,28 @@ class PrinterSendTest {
         assertEquals("POST /printer/print/start HTTP/1.1", post.line)
         assertEquals("""{"filename":"$name"}""", post.body.decodeToString())
         assertEquals(2, posts.size)
+    }
+
+    /** With parking on, the head would leave the print at every layer. */
+    @Test fun startsATimelapseOnlyWhenTheHeadStays() = printer { link ->
+        val (file, sha) = gcode(2000)
+        val sent = link.upload(name, file, sha)
+        assertTrue(link.timelapse())
+        frames = """{"enable":false,"park":{"enable":false}}"""; assertFalse(link.timelapse())
+        frames = """{"enable":true,"park":{"enable":false}}"""; hyper = "true"; assertFalse(link.timelapse())
+        hyper = "false"
+        for (bad in listOf("true", "\"True\"", "1", "null")) {
+            frames = """{"enable":true,"park":{"enable":$bad}}"""
+            problem(if (bad == "null") "no timelapse" else "park its head") { link.start(sent, true) }
+        }
+        frames = "{}"; problem("no timelapse") { link.start(sent, true) }
+        assertEquals(1, posts.size)
+        // Without pictures in the file the setting does not matter.
+        link.start(sent)
+        assertEquals(2, posts.size)
+        frames = """{"enable":true,"park":{"enable":false}}"""
+        link.start(sent, true)
+        assertEquals(3, posts.size)
     }
 
     /** The printer misses the first attempt to connect. That is not a reason to give up, and nothing is sent twice. */

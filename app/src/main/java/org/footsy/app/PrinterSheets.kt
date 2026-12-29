@@ -52,6 +52,33 @@ internal class PrinterSheets(private val host: MainActivity) {
         }
     }
 
+    /** Which plate lies on the printer. It stays that way for the next models. */
+    fun plate(family: String, then: () -> Unit) {
+        val known = mine.cool(family)
+        fun use(cool: Boolean) { mine.coolPlate = cool; then() }
+        ui.list("Which build plate is on the printer?", "Footsy remembers this for your next models.", listOfNotNull(
+            Ui.Item("Normal plate", "Textured or smooth PEI. The bed heats as usual for your filament.", chosen = !mine.coolPlate) { use(false) },
+            Ui.Item("Cool plate", known?.let { "Bed at $it °C for $family" } ?: "Needs less heat. You enter the temperature that is on the plate.", chosen = mine.coolPlate) {
+                if (known != null) use(true) else temperature(family) { use(true) } },
+            if (known != null) Ui.Item("Change the cool plate’s temperature", icon = R.drawable.ic_settings) { temperature(family) { use(true) } } else null))
+    }
+    fun temperature(family: String, then: () -> Unit) {
+        val range = Limits.cool(family)
+        ui.ask("Cool plate for $family", "Type the bed temperature for $family that is printed on your plate, from ${range.first} to ${range.last} °C. If it shows a range, start in the middle.",
+            mine.cool(family)?.toString().orEmpty(), "°C", InputType.TYPE_CLASS_NUMBER, 2, "Use it") { text ->
+            val celsius = text.toIntOrNull()?.takeIf { it in range }
+            if (celsius != null) { mine.cool(family, celsius); then() }
+            else if (text.isNotBlank()) ui.tell("That doesn’t work", "For $family, type a temperature from ${range.first} to ${range.last} °C.")
+        }
+    }
+
+    fun timelapse(then: () -> Unit) {
+        fun use(on: Boolean) { mine.timelapse = on; then() }
+        ui.list("Timelapse", "The printer’s camera takes a picture at every layer. The print head doesn’t move aside for it. Leave the printer’s light on.\n\n" +
+            "The printer makes the video after the print, which can take a few minutes. You find it in Print history.", listOf(
+            Ui.Item("On", chosen = mine.timelapse) { use(true) }, Ui.Item("Off", chosen = !mine.timelapse) { use(false) }))
+    }
+
     /** How fast this print runs, in steps that the printer handles well. */
     fun speed() {
         val status = host.watch.status?.takeIf { it.state == PrinterStatus.State.PRINTING } ?: return

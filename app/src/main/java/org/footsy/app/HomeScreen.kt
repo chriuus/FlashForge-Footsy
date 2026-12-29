@@ -66,7 +66,7 @@ internal class HomeScreen(private val host: MainActivity) : ScrollView(host) {
         val mine = host.mine
         val watch = host.watch
         val status = watch.status
-        val key = listOf(mine.address, status, watch.problem, mine.spools, watch.left?.let(::duration), watch.picture, watch.ai, watch.order, watch.changing)
+        val key = listOf(mine.address, status, watch.problem, mine.spools, watch.left?.let(::duration), watch.picture, watch.ai, watch.order, watch.changing, mine.alerts)
         if (key == shown) return
         shown = key
         printer.removeAllViews()
@@ -165,6 +165,7 @@ internal class HomeScreen(private val host: MainActivity) : ScrollView(host) {
                 s.speed?.takeIf { printing }?.let { ui.button("Speed $it%", icon = R.drawable.ic_speed) { host.sheets.speed() }.apply { ui.enable(this, !host.watch.changing) } },
                 s.flow?.takeIf { printing }?.let { ui.button("Flow $it%", icon = R.drawable.ic_flow) { host.sheets.flow() }.apply { ui.enable(this, !host.watch.changing) } })
             if (more.isNotEmpty()) add(ui.beside(more), 10)
+            if (host.mine.alerts == null) add(ui.button("Tell me when it’s done", icon = R.drawable.ic_bell) { host.alerts(true, ::refreshPrinter) }, 10)
             if (host.sheets.skippable) add(ui.button("Skip a part", icon = R.drawable.ic_skip) { host.sheets.parts() }, 10)
         }
     }

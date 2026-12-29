@@ -176,6 +176,12 @@ internal class CreatorPlan(val project: Project, used: Set<Int>, choice: ToolCho
             if (safe == null) notes.add("Target default for $key") else config.addProperty(key, safe)
         }
         for ((key, value) in extras.settings) config.addProperty(key, value)
+        extras.bed?.let { bed ->
+            require(bed in Limits.cool(families.single()))
+            config.addProperty("curr_bed_type", Extras.COOL_PLATE)
+            for (key in Extras.COOL) list(key, List(n) { "$bed" })
+        }
+        if (extras.timelapse) config.addProperty("layer_change_gcode", config["layer_change_gcode"].asString.also { require("SET_PRINT_STATS_INFO CURRENT_LAYER=" in it) } + "\n" + Extras.FRAME)
         if (choice.height == null && sourceHeight < ToolChoice.LOWEST)
             notes.add("Raised the layer height to ${ToolChoice.LOWEST} mm, the thinnest for this printer.")
         if (source["print_sequence"]?.asString == "by object") notes.add("Prints all models layer by layer, not one after another.")

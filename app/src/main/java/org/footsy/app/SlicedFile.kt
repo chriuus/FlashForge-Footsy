@@ -30,12 +30,20 @@ internal object JobName {
 }
 
 /** What a sliced file was made for, by tool number 1 to 4. The file says all of this itself, so it also fits one that another phone sent. */
-internal data class SlicedFor(val family: String, val colors: Map<Int, String>, val filaments: Map<Int, String>, val sublayers: Boolean) {
+internal data class SlicedFor(val family: String, val colors: Map<Int, String>, val filaments: Map<Int, String>, val sublayers: Boolean,
+                              /** For a cool plate. [bed] is the temperature of the first layer, when it is known. */
+                              val cool: Boolean = false, val bed: Int? = null,
+                              /** The check of every line found the pictures. [parse] does not look for them. */
+                              val timelapse: Boolean = false) {
+    val plate get() = bed?.let { (if (cool) "Cool plate" else "Normal plate") + ", bed at $it °C" }
     val used get() = colors.keys
 
     fun write() = JsonObject().apply {
         addProperty("family", family)
         addProperty("sublayers", sublayers)
+        addProperty("cool", cool)
+        addProperty("timelapse", timelapse)
+        bed?.let { addProperty("bed", it) }
         add("tools", JsonObject().apply { colors.forEach { (tool, hex) -> addProperty("$tool", hex + " " + filaments[tool].orEmpty()) } })
     }
 
@@ -62,8 +70,10 @@ internal data class SlicedFor(val family: String, val colors: Map<Int, String>, 
             val colors = list("filament_colour")
             val names = list("filament_settings_id")
             if (family !in setOf("PLA", "PETG") || used.any { it > 3 || !HEX.matches(colors.getOrNull(it).orEmpty()) }) return null
+            val cool = when (setting("curr_bed_type")) { null, Extras.NORMAL_PLATE -> false; Extras.COOL_PLATE -> true; else -> return null }
+            val bed = setting(if (cool) Extras.COOL[1] else "textured_plate_temp_initial_layer")?.split(',')?.getOrNull(used.first())?.trim()?.toIntOrNull()
             return SlicedFor(family, used.associate { it + 1 to colors[it].uppercase(Locale.ROOT) },
-                used.associate { it + 1 to filament(names.getOrNull(it).orEmpty()) }, setting("enable_mixed_color_sublayer") == "1")
+                used.associate { it + 1 to filament(names.getOrNull(it).orEmpty()) }, setting("enable_mixed_color_sublayer") == "1", cool, bed)
         }
 
         /** "OpenCreator SUNLU PLA+ (project)" is the profile "SUNLU PLA+". */
@@ -72,8 +82,19 @@ internal data class SlicedFor(val family: String, val colors: Map<Int, String>, 
         fun read(o: JsonObject?): SlicedFor? = runCatching {
             val tools = o!!.getAsJsonObject("tools").entrySet().associate { it.key.toInt() to it.value.asString }
             require(tools.isNotEmpty() && tools.all { (tool, text) -> tool in 1..4 && HEX.matches(text.substringBefore(' ')) })
-            SlicedFor(o["family"].asString, tools.mapValues { it.value.substringBefore(' ') }, tools.mapValues { it.value.substringAfter(' ') }, o["sublayers"].asBoolean)
+            SlicedFor(o["family"].asString, tools.mapValues { it.value.substringBefore(' ') }, tools.mapValues { it.value.substringAfter(' ') }, o["sublayers"].asBoolean,
+                o["cool"]?.asBoolean == true, o["bed"]?.asInt, o["timelapse"]?.asBoolean == true)
         }.getOrNull()
+    }
+}
+
+/** A finished timelapse on the printer. Moonraker Timelapse names it after the file that was printed. */
+internal data class Video(val file: String, val size: Long, val made: Double) {
+    companion object {
+        /** The video of every print. The same file can print many times, so each video belongs to the last print that began before it. */
+        fun of(prints: List<PastPrint>, videos: List<Video>): Map<PastPrint, Video> = videos.sortedBy { it.made }.mapNotNull { video ->
+            prints.filter { it.result != PastPrint.Result.RUNNING && video.file.startsWith("timelapse_${it.file.substringAfterLast('/')}_") && it.start < video.made }
+                .maxByOrNull { it.start }?.let { it to video } }.toMap()
     }
 }
 

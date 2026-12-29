@@ -7,6 +7,8 @@ package org.footsy.app
 internal object Limits {
     fun nozzle(family: String) = if (family == "PLA") 180..240 else 210..260
     fun bed(family: String) = if (family == "PLA") 70 else 90
+    /** What a cool plate can ask for. The number is printed on the plate, so the user enters it. */
+    fun cool(family: String) = 25..bed(family)
     /** A bed that cools down lets go of the print, so by hand it stays above this while printing. */
     const val HOLD = 35
     /** Percent of the sliced amount. */

@@ -8,7 +8,9 @@ import kotlin.concurrent.thread
 
 /** The way from the open plate to the print: slice, look, send, start. Only the next step is a big button. */
 internal class SlicePanel(private val host: MainActivity, private val project: Project,
-                          private val export: CreatorExport) : LinearLayout(host) {
+                          private val export: CreatorExport,
+                          /** Runs the next step once everything about the build plate is known. */
+                          private val plated: (() -> Unit) -> Unit) : LinearLayout(host) {
     private val ui = host.ui
     private val look = ui.look
     private val option get() = export.selected
@@ -32,7 +34,7 @@ internal class SlicePanel(private val host: MainActivity, private val project: P
     }
 
     private fun current(input: SliceJobs.Input?) = input != null && input.export === export &&
-        input.fits(option, host.mine.profiles(export)) && input.fits(project)
+        input.fits(option, host.mine.profiles(export), host.mine.extras(export)) && input.fits(project)
 
     fun refresh() {
         val state = SliceJobs.state
@@ -71,7 +73,7 @@ internal class SlicePanel(private val host: MainActivity, private val project: P
         } else if (state is SliceJobs.Done && SliceJobs.input?.export === export)
             add(ui.text("Something changed since the last slice, so slice again.", 14, look.soft))
         if (option.choice == null || export.stale.isNotEmpty()) return
-        add(ui.button(context.getString(R.string.slice_plate), Ui.Kind.MAIN) { slice() }, if (childCount > 0) 10 else 0)
+        add(ui.button(context.getString(R.string.slice_plate), Ui.Kind.MAIN) { plated { slice() } }, if (childCount > 0) 10 else 0)
     }
 
     private fun slice() {
@@ -139,7 +141,7 @@ internal class SlicePanel(private val host: MainActivity, private val project: P
         val model = host.item?.id
         SliceJobs.withPrinter(address, { link ->
             // What the file says about itself, to print it again some day.
-            val made = runCatching { SlicedFor.read(done.gcode) }.getOrNull()
+            val made = made(done)
             link.upload(name, done.gcode, done.check.sha) { percent -> main.post { if (done.sending != null) { done.sending = percent; SliceJobs.changed() } } } to made
         }) { result ->
             done.sending = null
@@ -154,19 +156,21 @@ internal class SlicePanel(private val host: MainActivity, private val project: P
         }
     }
 
+    private fun made(done: SliceJobs.Done) = runCatching { SlicedFor.read(done.gcode) }.getOrNull()?.copy(timelapse = done.check.timelapse)
+
     /** Look at the printer first, so the question shows what is really loaded. */
     private fun review(address: String, done: SliceJobs.Done, sent: Sent, input: SliceJobs.Input) {
         if (done.asking || done.begun != null) return
         done.asking = true
         val wait = ui.wait("Checking your printer")
-        SliceJobs.withPrinter(address, { it.requireIdle(); it.requireSame(sent); it.spools() }) { result ->
+        SliceJobs.withPrinter(address, { it.requireIdle(); it.requireSame(sent); Triple(it.spools(), made(done), if (done.check.timelapse) it.timelapse() else null) }) { result ->
             done.asking = false
             if (!isAttachedToWindow) return@withPrinter
             wait.dismiss()
-            result.onSuccess { read ->
+            result.onSuccess { (read, made, video) ->
                 val spools = host.mine.remember(read)
                 val wrong = PrintStart.problems(input, spools)
-                if (wrong.isEmpty()) confirm(address, done, sent, input, read, spools)
+                if (wrong.isEmpty()) confirm(address, done, sent, input, read, spools, made, video)
                 else problem("Not ready to print", PrinterProblem(wrong.joinToString("\n")))
                 refresh()
             }.onFailure {
@@ -177,8 +181,8 @@ internal class SlicePanel(private val host: MainActivity, private val project: P
         }
     }
 
-    private fun confirm(address: String, done: SliceJobs.Done, sent: Sent, input: SliceJobs.Input, read: Map<Int, Spool>, spools: Map<Int, Spool>) {
-        ui.startSheet(done.picture, done.report.time, done.report.grams, input.choice.used, input.choice.spools, spools) { begin(address, done, sent, read) }
+    private fun confirm(address: String, done: SliceJobs.Done, sent: Sent, input: SliceJobs.Input, read: Map<Int, Spool>, spools: Map<Int, Spool>, made: SlicedFor?, video: Boolean?) {
+        ui.startSheet(done.picture, done.report.time, done.report.grams, input.choice.used, input.choice.spools, spools, made, host.mine.coolPlate, video) { begin(address, done, sent, read) }
     }
 
     private fun begin(address: String, done: SliceJobs.Done, sent: Sent, read: Map<Int, Spool>) {
@@ -188,10 +192,10 @@ internal class SlicePanel(private val host: MainActivity, private val project: P
         refresh()
         SliceJobs.withPrinter(address, { link ->
             if (link.spools() != read) throw PrinterProblem("The spools on the printer changed. Check them and tap Start print again.")
-            link.start(sent)
+            link.start(sent, done.check.timelapse)
         }) { result ->
             done.asking = false
-            result.onSuccess { done.begun = STARTED }.onFailure {
+            result.onSuccess { done.begun = STARTED; host.follow(true) }.onFailure {
                 // Only a start that certainly did not happen may be tried again.
                 done.begun = if (it is PrinterProblem && it !is StartUnclear) null else it.message ?: "Look at the printer. The print may be running."
                 if (it is FileGone) done.sent = null
@@ -226,7 +230,7 @@ internal class SlicePanel(private val host: MainActivity, private val project: P
 
     private fun start(number: Int) {
         if (!SliceJobs.working)
-            SliceJobs.start(context, SliceJobs.Input(export, project, option.plate, number, option.choice!!, host.mine.profiles(export)))
+            SliceJobs.start(context, SliceJobs.Input(export, project, option.plate, number, option.choice!!, host.mine.profiles(export), host.mine.extras(export)))
     }
 
     private fun progress(state: SliceJobs.Working) {
@@ -263,6 +267,8 @@ internal class SlicePanel(private val host: MainActivity, private val project: P
             if (r.toolCommands > 0) "${r.toolCommands} tool selections" + (r.firstRow?.let { ", the model starts with ${mine.name(it)}" } ?: "") + "." else null,
             if (r.nested) "Some parts sit very near or inside each other. Orca compared the printed paths of every layer and found no collision." else null,
             if (r.heatCommands == 0) "Only one tool prints, so OpenCreator takes the heating from the file’s settings. Footsy checked those." else null,
+            input.extras.bed?.let { "Sliced for a cool plate with the bed at $it °C." },
+            if (check.timelapse) "Asks the printer for a timelapse picture at every layer." else null,
             done.sent?.let { "On your printer as ${it.name}." },
             done.saved?.let { "Saved as Downloads/Footsy/$it." },
             "Sliced by Orca on this phone.")

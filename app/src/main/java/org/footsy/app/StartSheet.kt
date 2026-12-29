@@ -7,7 +7,9 @@ import android.widget.LinearLayout
 
 /** The last look before any print: what prints, with which spools, and whether the bed is empty. Nothing starts without this. */
 internal fun Ui.startSheet(picture: Bitmap?, time: String, grams: Double?, used: Set<Int>, colors: Map<Int, String>,
-                           spools: Map<Int, Spool>, start: () -> Unit) = sheet("Start this print?") { close ->
+                           spools: Map<Int, Spool>, made: SlicedFor?, coolPlate: Boolean,
+                           /** Null without a timelapse, false when the printer does not take the pictures. */
+                           video: Boolean?, start: () -> Unit) = sheet("Start this print?") { close ->
     add(row().apply {
         picture?.let { addView(ImageView(context).apply {
             setImageBitmap(it)
@@ -25,6 +27,16 @@ internal fun Ui.startSheet(picture: Bitmap?, time: String, grams: Double?, used:
         addView(dot(spools[tool]?.hex))
         fill(text(line, 15), 12)
     }, if (i == 0) 16 else 8) }
+    // The wrong plate either lets go of the print or gets hotter than it can take.
+    if (made != null && made.cool != coolPlate) add(note(if (made.cool) "This file is for a cool plate${made.bed?.let { " at $it °C" }.orEmpty()}, but Footsy is set to a normal plate. A print may not stick to that one."
+        else "This file heats the bed for a normal plate${made.bed?.let { ", to $it °C" }.orEmpty()}, but Footsy is set to a cool plate. Change the plate, or slice the model again.", false), 14)
+    fun fact(icon: Int, it: String) = add(row().apply {
+        addView(ImageView(context).apply { setImageResource(icon); imageTintList = ColorStateList.valueOf(look.soft); scaleType = ImageView.ScaleType.CENTER }, dp(28), dp(28))
+        fill(text(it, 15), 12)
+    }, 8)
+    if (made != null && made.cool == coolPlate) made.plate?.let { fact(R.drawable.ic_layers, it) }
+    if (video == true) fact(R.drawable.ic_camera, "Records a timelapse")
+    if (video == false) add(note("The timelapse is turned off on the printer, so there will be no video. You can turn it on in Fluidd’s settings.", false), 14)
     val go = button(context.getString(R.string.start_print), Ui.Kind.MAIN) { close(); start() }
     enable(go, false)
     add(android.widget.CheckBox(context).apply {

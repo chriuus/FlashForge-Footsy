@@ -15,9 +15,18 @@ internal class MoreSheets(private val host: MainActivity) {
 
     fun menu() = ui.list("More", null, listOf(
         Ui.Item("Printer address", host.mine.address ?: "Not connected yet", icon = R.drawable.ic_printer) { host.sheets.address {} },
+        Ui.Item("Print alerts", if (host.mine.alerts == true && PrintAlerts.allowed(host)) "On" else "Off", icon = R.drawable.ic_bell) { alerts() },
         Ui.Item("Use it away from home", "Through a private connection", icon = R.drawable.ic_web) { away() },
         Ui.Item("Add another phone", "For someone else at home", icon = R.drawable.ic_plus) { person() },
         Ui.Item("About Footsy", "Version, source code and licenses", icon = R.drawable.ic_more) { about() }))
+
+    private fun alerts() {
+        val on = host.mine.alerts == true && PrintAlerts.allowed(host)
+        ui.list("Print alerts", "Footsy tells you when a print is done, pauses or stops with a problem, also while it is closed. " +
+            "Open Footsy once during a print that you started somewhere else, so it knows about it.\n\nWhile a print runs, a quiet notification shows how far it is.", listOf(
+            Ui.Item("On", chosen = on) { if (!on) host.alerts(true) {} },
+            Ui.Item("Off", chosen = !on) { if (on || host.mine.alerts == null) host.alerts(false) {} }))
+    }
 
     /** Shows the next missing step. Footsy only looks, the connection itself is made by Tailscale. */
     fun away() {

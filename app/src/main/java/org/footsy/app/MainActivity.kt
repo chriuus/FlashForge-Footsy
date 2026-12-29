@@ -19,7 +19,7 @@ class MainActivity : Activity() {
     internal val recents by lazy { Recents(this) }
     internal val sheets by lazy { PrinterSheets(this) }
     internal val more by lazy { MoreSheets(this) }
-    internal val watch by lazy { PrinterWatch(mine, { home?.refreshPrinter() }, { model?.spoolsRead() }, { sheets.alarm() },
+    internal val watch by lazy { PrinterWatch(mine, { home?.refreshPrinter(); follow() }, { model?.spoolsRead() }, { sheets.alarm() },
         { ui.tell("That didn’t work", it) }) }
 
     internal data class Session(val project: Project, val export: CreatorExport?, val item: Recents.Item)
@@ -84,7 +84,8 @@ class MainActivity : Activity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        receive(intent)
+        if (intent.action == PrintAlerts.SHOW_DEVICE) { if (opening == null && at != At.HOME) showDevice() }
+        else receive(intent)
     }
 
     /** A 3MF that another app hands over, for example a finished download. */
@@ -292,6 +293,32 @@ class MainActivity : Activity() {
         model?.lock(active)
     }
 
+    // ---- Alerts about a print ----
+
+    private var allowed: (() -> Unit)? = null
+    /** Turns the alerts on, once Android and the user agree. */
+    internal fun alerts(on: Boolean, then: () -> Unit) {
+        if (!on) { mine.alerts = false; PrintAlerts.stop(this); return then() }
+        fun use() { mine.alerts = true; follow(); then() }
+        if (PrintAlerts.allowed(this)) return use()
+        allowed = ::use
+        if (android.os.Build.VERSION.SDK_INT >= 33 && !asked) { asked = true; requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 2) }
+        else blocked()
+    }
+    private var asked = false
+    private fun blocked() = ui.tell("Notifications are off", "Android doesn’t let Footsy show notifications. Turn them on in the settings, then come back.", "Open the settings") {
+        runCatching { startActivity(Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, packageName)) } }
+    override fun onRequestPermissionsResult(code: Int, permissions: Array<out String>, results: IntArray) {
+        super.onRequestPermissionsResult(code, permissions, results)
+        if (code != 2) return
+        if (PrintAlerts.allowed(this)) allowed?.invoke().also { allowed = null } else blocked()
+    }
+    /** From here on the alerts look after the print themselves, also when Footsy is closed. */
+    internal fun follow(started: Boolean = false) {
+        val print = watch.status?.takeIf { it.active }
+        if (print != null || started) PrintAlerts.follow(this, mine, print?.file)
+    }
+
     private var unregisterBack: (() -> Unit)? = null
     private var back: (() -> Unit)? = null
 
@@ -322,10 +349,15 @@ class MainActivity : Activity() {
         model?.view?.onResume()
         layers?.view?.onResume()
         if (at == At.SHOP) shop?.resume()
+        PrintAlerts.visible = { at == At.HOME }
+        PrintAlerts.seen(this)
+        // Back from Android's settings.
+        if (allowed != null && PrintAlerts.allowed(this)) allowed?.invoke().also { allowed = null }
         watch.start()
     }
     override fun onPause() {
         watch.stop()
+        PrintAlerts.visible = null
         model?.view?.onPause()
         layers?.view?.onPause()
         shop?.pause()

@@ -61,9 +61,9 @@ internal class ModelScreen(private val host: MainActivity, session: MainActivity
         scroll.addView(panel)
         panel.setPadding(ui.dp(20), ui.dp(20), ui.dp(20), ui.dp(12))
         dock.setPadding(ui.dp(20), ui.dp(8), ui.dp(20), ui.dp(14))
-        slicer = if (export != null && SliceEngine.available(host)) SlicePanel(host, project, export) else null
+        slicer = if (export != null && SliceEngine.available(host)) SlicePanel(host, project, export, ::plated) else null
         slicer?.let { dock.add(it) }
-        if (slicer == null && export != null) dock.add(ui.button(context.getString(R.string.save_copy), Ui.Kind.MAIN) { if (export.stale.isEmpty() && export.choice != null) save() })
+        if (slicer == null && export != null) dock.add(ui.button(context.getString(R.string.save_copy), Ui.Kind.MAIN) { if (export.stale.isEmpty() && export.choice != null) plated { save() } })
         if (wide) {
             addView(stage, LayoutParams(0, -1, 1f))
             addView(ui.column().apply {
@@ -234,6 +234,8 @@ internal class ModelScreen(private val host: MainActivity, session: MainActivity
         panel.add(ready(option, choice), 14)
         panel.add(ui.title("Quality"), 20)
         panel.add(quality(option, choice), 8)
+        panel.add(ui.setting("Build plate", if (!mine.coolPlate) "Normal" else mine.cool(option.slots.first().material)?.let { "Cool plate, $it °C" } ?: "Cool plate, no temperature yet") {
+            host.sheets.plate(option.slots.first().material, ::printerChosen) }, 14)
         if (choice.mixed.isNotEmpty() && (choice.height ?: option.height) > .13)
             panel.add(ui.text("Mixed colors look smoother with thinner layers.", 14, look.soft), 8)
         if (export.vase) panel.add(ui.text("The author made this in vase mode: one wall and no infill.", 14, look.soft), 14) else {
@@ -242,6 +244,7 @@ internal class ModelScreen(private val host: MainActivity, session: MainActivity
         }
         panel.add(ui.setting("Supports", export.extras.support.let { if (it == Extras.Support.FILE) (if (export.fileSupports) "On, as in the file" else "Off, as in the file") else it.title }) { supports() }, 6)
         panel.add(ui.setting("Brim", export.extras.brim.let { if (it == Extras.Brim.FILE) "${export.fileBrim.replaceFirstChar(Char::uppercase)}, as in the file" else it.title }) { brim() }, 6)
+        if (slicer != null) panel.add(ui.setting("Timelapse", if (mine.timelapse) "On" else "Off") { host.sheets.timelapse(::printerChosen) }, 6)
         if (mine.advanced) advanced(option, choice)
         panel.add(ui.button(if (mine.advanced) "Show fewer options" else "More options", Ui.Kind.PLAIN) {
             mine.advanced = !mine.advanced
@@ -368,6 +371,17 @@ internal class ModelScreen(private val host: MainActivity, session: MainActivity
         change(if (choice == option.fit(choice.spools, choice.height)) option.fit(choice.spools, height) else choice.copy(height = height))
     }
 
+    private fun printerChosen() {
+        refresh()
+        slicer?.refresh()
+    }
+    /** A cool plate needs the number that is printed on it, for every material once. */
+    private fun plated(then: () -> Unit) {
+        val family = export?.slots?.firstOrNull()?.material
+        if (family == null || !mine.coolPlate || mine.cool(family) != null) then()
+        else host.sheets.temperature(family) { printerChosen(); then() }
+    }
+
     private fun extras(next: Extras) {
         export!!.extras = next
         refresh()
@@ -430,7 +444,7 @@ internal class ModelScreen(private val host: MainActivity, session: MainActivity
             panel.add(ui.setting("Infill pattern", export.extras.pattern.title) { pattern() }, 6)
         view.plate.tower?.let { panel.add(ui.setting("Prime tower", if (view.plate.showTower) "Shown on the plate" else "Hidden on the plate") {
             view.plate.showTower = !view.plate.showTower; view.redraw(); refresh() }, 6) }
-        if (slicer != null) panel.add(ui.setting("Creator 5 project copy", "Save") { save() }, 6)
+        if (slicer != null) panel.add(ui.setting("Creator 5 project copy", "Save") { plated { save() } }, 6)
         panel.add(ui.setting("About this file", "${project.physical.size} filaments") { about() }, 6)
     }
 
@@ -526,7 +540,7 @@ internal class ModelScreen(private val host: MainActivity, session: MainActivity
         val choice = option.choice!!
         val work = project.frozen()
         val filaments = mine.profiles(export)
-        val extras = export.extras
+        val extras = mine.extras(export)
         val wait = ui.wait(context.getString(R.string.converting_project))
         host.worker.execute {
             val result = runCatching { export.save(host.applicationContext, work, choice, option.plate, filaments, extras) }

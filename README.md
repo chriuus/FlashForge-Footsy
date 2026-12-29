@@ -22,10 +22,12 @@ Footsy is an Android app for Flashforge Creator 5 owners who run [OpenCreator](h
 - **MakerWorld inside the app.** Switch between MakerWorld and your printer at the bottom of the screen. Download a 3MF and it opens on the plate. Other Bambu Studio and OrcaSlicer 3MF files work too.
 - **Matches your spools.** Footsy reads what is loaded on the printer and puts each color on the right toolhead.
 - **More than four colors.** Extra colors are mixed from your spools or combined with a similar one. You see the result before you slice.
-- **Slices on the phone with OrcaSlicer.** Choose quality, infill, walls, supports and brim, then look through the real layers.
+- **Slices on the phone with OrcaSlicer.** Choose quality, build plate, infill, walls, supports and brim, then look through the real layers.
 - **Fits your plate.** Move, turn, resize, copy or leave out models. Plates made for larger printers are rearranged.
 - **Shows the camera.** Live video on the home screen or full screen.
 - **Controls the print.** Pause, cancel, skip a failed part, speed, flow, temperatures, part fan and light.
+- **Tells you when it's done.** Get an alert when a print is finished, paused or stopped with a problem, also while Footsy is closed.
+- **Records timelapses.** The printer makes the video. Watch it in the print history and save it to your phone.
 - **Prints again.** The print history shows past prints with picture and result. Footsy can start its own files again without slicing, after checking the file and the spools.
 - **Shows failure detection** from the Creator 5 AI plugin, if you use it.
 
@@ -41,6 +43,8 @@ Footsy is an Android app for Flashforge Creator 5 owners who run [OpenCreator](h
 | Optional | [Creator 5 AI](https://github.com/FlashForge-C5-Modding-Group/c5-ai) plugin and the [ntfy](https://ntfy.sh) app | Alerts on your phone when a print looks wrong. |
 
 You do **not** need Fluidd, Bambu Studio, OrcaSlicer on a PC, or a server at home. Footsy prints PLA and PETG with 0.4 mm nozzles.
+
+For print alerts, start the print with Footsy or open Footsy once while it prints. A sleeping phone can tell you a few minutes late. To save battery it doesn't look all the time.
 
 **[Set it up step by step](docs/SETUP.md)**, also for a [second phone](docs/SETUP.md#5-another-phone-optional)
 

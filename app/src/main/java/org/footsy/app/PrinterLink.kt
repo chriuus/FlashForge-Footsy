@@ -143,24 +143,49 @@ internal class PrinterLink(address: String) {
     /** Reads one of Footsy's files back, to check it again before another print. Changes nothing on the printer. */
     fun fetch(sent: Sent, to: File, stopped: () -> Boolean = { false }, progress: (Int) -> Unit = {}) {
         requireSame(sent)
-        val broken = PrinterProblem("The connection was interrupted while Footsy read the file. Nothing was started. Try again.")
-        val link = try { connect(locate(), FILES + files(sent.name)) { setRequestProperty("Accept-Encoding", "identity") } } catch (_: IOException) { throw broken }
+        download(FILES + files(sent.name), sent.size, to, PrinterProblem("The connection was interrupted while Footsy read the file. Nothing was started. Try again."), stopped, progress)
+    }
+
+    /** The finished timelapses. Empty when the printer makes none. */
+    fun videos(): List<Video> = result(locate(), "/server/files/directory?path=timelapse", 400)?.get("files").list().map { it.fields() }.mapNotNull { file ->
+        val name = file["filename"].text()?.takeIf { it.endsWith(".mp4") && '/' !in it } ?: return@mapNotNull null
+        Video(name, file["size"].number()?.toLong()?.takeIf { it > 0 } ?: return@mapNotNull null, file["modified"].number() ?: return@mapNotNull null)
+    }
+    fun fetch(video: Video, to: File, stopped: () -> Boolean, progress: (Int) -> Unit) =
+        download("/server/files/timelapse/" + encode(video.file), video.size, to, PrinterProblem("The connection was interrupted while Footsy loaded the video. Try again."), stopped, progress)
+
+    /**
+     * Whether the printer takes the pictures that a file with a timelapse asks for. Refuses when it would also park the
+     * head for each of them: that is a pause and a trip to the edge of the machine at every layer.
+     */
+    fun timelapse(): Boolean {
+        val status = query(locate(), listOf(FRAMES, "gcode_macro HYPERLAPSE"))
+        val macro = status[FRAMES].fields()
+        val parks = macro["park"].fields()["enable"]?.takeIf { it.isJsonPrimitive }?.asString
+            ?: throw PrinterProblem("This printer has no timelapse. Turn Timelapse off in Footsy and slice again.")
+        if (parks != "false") throw PrinterProblem("The printer is set to park its head for every timelapse picture. Footsy doesn’t start prints with that. " +
+            "Turn “Park Toolhead” off in Fluidd’s timelapse settings, or turn Timelapse off in Footsy and slice again.")
+        return macro["enable"].flag() && !status["gcode_macro HYPERLAPSE"].fields()["run"].flag()
+    }
+
+    private fun download(path: String, size: Long, to: File, broken: PrinterProblem, stopped: () -> Boolean, progress: (Int) -> Unit) {
+        val link = try { connect(locate(), path) { setRequestProperty("Accept-Encoding", "identity") } } catch (_: IOException) { throw broken }
         try {
             if (link.responseCode != 200) throw FileGone("The printer did not hand over this file.")
             var done = 0L
             var shown = -1
             link.inputStream.use { input -> to.outputStream().use { out ->
                 val buffer = ByteArray(65536)
-                while (done <= sent.size && !stopped()) {
+                while (done <= size && !stopped()) {
                     val n = input.read(buffer)
                     if (n < 0) break
                     out.write(buffer, 0, n)
                     done += n
-                    val now = (done * 100 / sent.size.coerceAtLeast(1)).toInt()
+                    val now = (done * 100 / size.coerceAtLeast(1)).toInt()
                     if (now != shown) { shown = now; progress(now) }
                 }
             } }
-            if (done != sent.size) throw broken
+            if (done != size) throw broken
         } catch (e: PrinterProblem) { throw e } catch (_: IOException) { throw broken } finally { link.disconnect() }
     }
 
@@ -242,9 +267,10 @@ internal class PrinterLink(address: String) {
             throw FileGone("The file on the printer has changed. Send it again.")
     }
 
-    /** Starts the uploaded file. Only the connection is tried again, the command itself is sent at most once: a lost answer is reported and never repeated. */
-    fun start(sent: Sent) {
+    /** Starts the uploaded file. Only the connection is tried again, the command itself is sent at most once: a lost answer is reported and never repeated. [timelapse] belongs to a file that asks for pictures. */
+    fun start(sent: Sent, timelapse: Boolean = false) {
         requireSame(sent)
+        if (timelapse) timelapse()
         requireIdle()
         val base = locate()
         // Klipper keeps a changed speed and flow after a print. A new one starts as it was sliced.
@@ -561,6 +587,7 @@ internal class PrinterLink(address: String) {
         private const val LIGHT = "led chamber_led"
         private const val BED = "heater_bed"
         private val HEADS = listOf("extruder", "extruder1", "extruder2", "extruder3")
+        private const val FRAMES = "gcode_macro " + Extras.FRAME
         private const val CHANGER = "creator5_toolchanger"
         private const val PART_FAN = "fan_generic fanM106"
         /** Names as on the printer's screen, but with toolheads counted from 1. The chamber fans exist on the Pro only. */

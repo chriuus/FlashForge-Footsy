@@ -65,6 +65,15 @@ class CreatorPlanTest {
         assertFalse(Extras().replaces("brim_type") || Extras().replaces("enable_support"))
     }
 
+    @Test fun aCoolPlateGetsTheUsersTemperature() {
+        fun made(bed: Int?) = CreatorPlan(Project(solids(2),false),setOf(1,2),extras = Extras(bed = bed)).configure(target,JsonParser.parseString("{}").asJsonObject,mutableSetOf())
+        val cool = made(40)
+        assertEquals("Cool Plate",cool["curr_bed_type"].asString)
+        for (key in Extras.COOL) assertEquals(List(cool["filament_colour"].asJsonArray.size()) { "40" },cool[key].asJsonArray.map { it.asString })
+        assertEquals(target.getAsJsonObject("base")["curr_bed_type"],made(null)["curr_bed_type"])
+        for (wrong in listOf(0,24,71,200)) assertTrue(runCatching { made(wrong) }.isFailure)
+    }
+
     @Test fun strengthChoicesReplaceTheFile() {
         val source = JsonParser.parseString("""{"wall_loops":"3","sparse_infill_density":"25%","sparse_infill_pattern":"crosshatch","fill_multiline":"2"}""").asJsonObject
         fun made(extras: Extras) = CreatorPlan(Project(solids(1),false),setOf(1),extras = extras).configure(target,source,mutableSetOf()).let { c ->

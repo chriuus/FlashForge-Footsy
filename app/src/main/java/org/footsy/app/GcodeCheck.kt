@@ -17,7 +17,9 @@ internal class GcodeCheck private constructor(private val tools: Set<Int>, priva
     /** [sha] identifies the exact bytes that were checked. Only those bytes may be sent. */
     class Result(val problems: List<String>, val sha: String, val lines: Int, val height: Double, val fastest: Double,
                  /** Every part that the file names, and those among them that must not be skipped during the print. */
-                 val parts: List<String> = emptyList(), val fixed: Set<String> = emptySet()) {
+                 val parts: List<String> = emptyList(), val fixed: Set<String> = emptySet(),
+                 /** The printer is asked for a picture at every layer. */
+                 val timelapse: Boolean = false) {
         val passed get() = problems.isEmpty()
     }
 
@@ -51,6 +53,8 @@ internal class GcodeCheck private constructor(private val tools: Set<Int>, priva
     private val trusted = sortedSetOf<Int>()
     private var layers = -1
     private var layer = 0
+    /** The last layer with a picture. */
+    private var framed = 0
     private var complete = false
     private val objects = linkedSetOf<String>()
     private var inside: String? = null
@@ -58,6 +62,8 @@ internal class GcodeCheck private constructor(private val tools: Set<Int>, priva
     private var left: String? = null
     /** Parts with a tool change during their turn or right behind it. */
     private val fixed = mutableSetOf<String>()
+    /** Every temperature that the bed is heated to. */
+    private val warmed = sortedSetOf<Double>()
     private enum class Part { HEAD, BODY, TAIL, SETTINGS, DONE }
     private var part = Part.HEAD
     private val settings = mutableMapOf<String, String>()
@@ -103,7 +109,7 @@ internal class GcodeCheck private constructor(private val tools: Set<Int>, priva
         while (true) { val n = input.read(rest); if (n < 0) break; sha.update(rest, 0, n) }
         finish()
         if (problems.isEmpty()) startup(head.toString("UTF-8"), String(tail, Charsets.UTF_8))
-        return Result(problems.toList(), sha.digest().joinToString("") { "%02x".format(it) }, line, highest, fastest / 60, objects.toList(), fixed)
+        return Result(problems.toList(), sha.digest().joinToString("") { "%02x".format(it) }, line, highest, fastest / 60, objects.toList(), fixed, framed > 0)
     }
 
     private fun read(from: Int, to: Int) {
@@ -254,6 +260,7 @@ internal class GcodeCheck private constructor(private val tools: Set<Int>, priva
             "M140", "M190" -> {
                 val s = values("S")?.get('S') ?: return refuse()
                 if (s !in 0.0..bed.toDouble()) problem("the bed is set to %.0f °C. The limit for $family is $bed.".format(s))
+                if (s > 0) warmed.add(s)
             }
             "M104", "M109" -> {
                 val v = values("ST")
@@ -287,6 +294,9 @@ internal class GcodeCheck private constructor(private val tools: Set<Int>, priva
                 else if (now != null) { if (now != layer + 1) problem("layer $now follows layer $layer."); layer = now; floor = top }
                 else refuse()
             }
+            // The printer's own macro for a timelapse, once per layer and between the parts. It only takes a picture
+            // unless it is set to park the head. Footsy asks the printer about that before the start.
+            Extras.FRAME -> if (rest.isNotEmpty() || layer < 1 || framed == layer || inside != null) refuse() else framed = layer
             "EXCLUDE_OBJECT_DEFINE" -> {
                 val id = rest.firstOrNull()?.takeIf { it.startsWith("NAME=") }?.drop(5)
                 if (rest.size != 3 || id == null || !NAME.matches(id) || !CENTER.matches(rest[1].replace(TINY, "")) || !POLYGON.matches(rest[2].replace(TINY, ""))) return refuse()
@@ -323,6 +333,16 @@ internal class GcodeCheck private constructor(private val tools: Set<Int>, priva
         }
         for (key in BEDS) if (numbers(key)?.all { it in 0.0..bed.toDouble() } != true)
             wrong("The bed temperature in the file’s settings is above $bed °C.")
+        // For a cool plate the user's own number counts, and nothing else may reach the bed.
+        when (settings["curr_bed_type"]) {
+            null, Extras.NORMAL_PLATE -> Unit
+            Extras.COOL_PLATE -> {
+                val asked = Extras.COOL.flatMap { numbers(it).orEmpty() }.toSet()
+                if (asked.isEmpty() || asked.any { it.isNaN() || it < Limits.cool(family).first || it > bed } || !asked.containsAll(warmed))
+                    wrong("The bed is heated to ${warmed.joinToString(" and ") { "%.0f".format(it) }} °C, which is not what your cool plate needs.")
+            }
+            else -> wrong("The file is for a build plate that Footsy doesn’t know.")
+        }
         if (settings["gcode_flavor"] != "klipper" || settings["printer_settings_id"]?.contains("Creator 5") != true)
             wrong("The file was not made for a Creator 5 with OpenCreator.")
         // Each tool has to be heated for its own filament.
@@ -382,7 +402,7 @@ internal class GcodeCheck private constructor(private val tools: Set<Int>, priva
         private val POLYGON = Regex("POLYGON=\\[[0-9.,\\[\\]-]*\\]")
         private val NOZZLES = listOf("nozzle_temperature", "nozzle_temperature_initial_layer")
         private val BEDS = listOf("textured_plate_temp", "textured_plate_temp_initial_layer", "hot_plate_temp", "hot_plate_temp_initial_layer")
-        private val KEEP = (NOZZLES + BEDS + listOf("gcode_flavor", "printer_settings_id", "filament_type")).toSet()
+        private val KEEP = (NOZZLES + BEDS + Extras.COOL + listOf("curr_bed_type", "gcode_flavor", "printer_settings_id", "filament_type")).toSet()
 
         /**
          * [tools] are the zero-based T numbers that this plate must use, no more and no fewer.

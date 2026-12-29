@@ -15,7 +15,7 @@ import kotlin.concurrent.thread
 internal object SliceJobs {
     class Input(val export: CreatorExport, val project: Project, private val asked: Int?, val number: Int,
                 private val chosen: ToolChoice, profiles: Map<Int, Filaments.Profile> = emptyMap(),
-                val extras: Extras = export.extras) {
+                val extras: Extras = Extras()) {
         /** A slice is one plate. Picked from all plates, it still only needs the colors and tools of that plate. */
         private val own = if (asked != null || project.plates.size < 2) null else export.options.firstOrNull { it.plate == number }
             ?.slots?.map { it.id }?.takeIf { it.isNotEmpty() && chosen.blends.keys.containsAll(it) }
@@ -23,8 +23,8 @@ internal object SliceJobs {
         val choice = if (own != null) chosen.copy(blends = chosen.blends.filterKeys { it in own }) else chosen
         val filaments = profiles.filterKeys { it in choice.used }
         /** Nothing was chosen differently since. */
-        fun fits(option: CreatorExport.Option, now: Map<Int, Filaments.Profile>) =
-            asked == option.plate && chosen == option.choice && filaments == now.filterKeys { it in choice.used } && extras == export.extras
+        fun fits(option: CreatorExport.Option, now: Map<Int, Filaments.Profile>, extras: Extras) =
+            asked == option.plate && chosen == option.choice && filaments == now.filterKeys { it in choice.used } && this.extras == extras
         /** The layout when the job began. Later edits do not reach it. */
         val work = project.frozen()
         /** The same models in the same places as now. */

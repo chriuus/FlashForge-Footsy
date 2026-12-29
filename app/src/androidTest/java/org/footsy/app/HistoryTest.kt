@@ -66,6 +66,8 @@ M73 P100 R0
         "/server/history/list" in line -> """{"result":{"count":2,"jobs":[{"job_id":"2","filename":"$name","status":"completed","start_time":1798495696,"print_duration":2280,"exists":true,"metadata":{${meta()},
             "filament_type":"PLA;PLA","filament_colors":["#112231","#445566"],"filament_weights":[1,1],"filament_weight_total":2}},
             {"job_id":"1","filename":"dragon.gcode","status":"error","start_time":1798400000,"print_duration":60,"exists":true,"metadata":{${meta()}}}]}}"""
+        "/server/files/directory?path=timelapse" in line -> """{"result":{"files":[{"filename":"timelapse_${name}_20261228_2140.mp4","size":4,"modified":1798498500}]}}"""
+        "/server/files/timelapse/" in line -> "nope"
         "/server/files/gcodes/$name" in line -> file
         "/server/files/metadata?" in line -> """{"result":{${meta()}}}"""
         "webhooks" in line -> """{"result":{"status":{"webhooks":{"state":"ready"},"print_stats":{"state":"$state","filename":"$name"},"idle_timeout":{"state":"Idle"}}}}"""
@@ -127,6 +129,13 @@ M73 P100 R0
             instrumentation.uiAutomation.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK)
             wait("closed") { !shows("didn’t slice this file") }
 
+            // Only the print that has a video offers it. A broken one is reported, not played.
+            assertNotNull(node { it.contentDescription?.let { d -> d.startsWith("Frog") && d.endsWith("Timelapse") } == true })
+            assertNull(node { it.contentDescription?.let { d -> d.startsWith("dragon") && d.endsWith("Timelapse") } == true })
+            tap("Frog"); tap("Watch the timelapse"); wait("broken video") { shows("can’t play the video") }
+            instrumentation.uiAutomation.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK)
+            wait("player closed") { !shows("can’t play the video") }
+
             // While something prints, nothing is even read.
             open(); state = "printing"
             tap("Print Frog again"); wait("busy") { shows("The printer is printing") }; tap("OK")
@@ -154,10 +163,17 @@ M73 P100 R0
             assertFalse(start()!!.isEnabled)
             assertTrue(node { it.isCheckable }!!.performAction(AccessibilityNodeInfo.ACTION_CLICK))
             wait("enabled") { start()?.isEnabled == true }
+            assertTrue(shows("Normal plate, bed at 55 °C"))
             assertEquals(0, starts())
             assertTrue(start()!!.performAction(AccessibilityNodeInfo.ACTION_CLICK))
             wait("home") { shows("My printer") }
             assertEquals(1, starts())
+
+            // The user changed the plate since then.
+            prefs.edit().putBoolean("cool", true).commit()
+            open(); tap("Print Frog again"); wait("plate") { shows("Footsy is set to a cool plate") }
+            tap("Not now")
+            prefs.edit().remove("cool").commit()
 
             // A lost answer is reported and the start is not sent twice.
             silent = true

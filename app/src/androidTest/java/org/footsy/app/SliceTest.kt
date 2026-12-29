@@ -303,6 +303,41 @@ class SliceTest : InstrumentationTestCase() {
         }
     }
 
+    /** Orca has to heat the bed to the user's number on every layer, with one tool and with several. */
+    fun testCoolPlate() {
+        if (!SliceEngine.available(context)) return
+        for (colors in 1..2) withProject(colors) { project, export ->
+            for (bed in listOf(38, null)) {
+                instrumentation.runOnMainSync { export.extras = Extras(bed = bed); begin(project, export, export.choice!!) }
+                val state = await()
+                assertTrue(state.toString(), state is SliceJobs.Done && state.printable)
+                val file = (state as SliceJobs.Done).gcode
+                val heats = file.useLines { lines -> lines.filter { it.startsWith("M140") || it.startsWith("M190") }.map { it.substringAfter('S').substringBefore(' ').toInt() }.filter { it > 0 }.toSet() }
+                val made = SlicedFor.read(file)!!
+                if (bed != null) assertEquals(setOf(bed), heats) else assertTrue("$heats", heats.isNotEmpty() && 38 !in heats && 55 in heats)
+                assertEquals(bed != null, made.cool)
+                assertEquals(bed ?: 55, made.bed)
+            }
+        }
+    }
+
+    /** Orca asks for one picture at every layer, and only when the user wants them. */
+    fun testTimelapse() {
+        if (!SliceEngine.available(context)) return
+        for (colors in 1..2) withProject(colors) { project, export ->
+            for (on in listOf(true, false)) {
+                instrumentation.runOnMainSync { export.extras = Extras(timelapse = on); begin(project, export, export.choice!!) }
+                val state = await()
+                assertTrue(state.toString(), state is SliceJobs.Done && state.printable)
+                val lines = (state as SliceJobs.Done).gcode.readLines()
+                val at = lines.indices.filter { lines[it] == Extras.FRAME }
+                assertEquals(if (on) state.report.layers else 0, at.size)
+                assertTrue(at.all { lines[it - 1].startsWith("SET_PRINT_STATS_INFO CURRENT_LAYER=") })
+                assertEquals(on, state.check.timelapse)
+            }
+        }
+    }
+
     /** A 20 mm cube with its own infill and a small area that the author made solid. Orca has to print what was chosen. */
     fun testInfillAndWallsReachOrca() {
         if (!SliceEngine.available(context)) return
@@ -418,7 +453,7 @@ class SliceTest : InstrumentationTestCase() {
                 val state = await()
                 assertTrue(state.toString(), state is SliceJobs.Done)
                 val input = SliceJobs.input!!
-                assertTrue(input.fits(all, emptyMap()) && input.fits(project))
+                assertTrue(input.fits(all, emptyMap(), Extras()) && input.fits(project))
                 assertEquals(plate.colors.map { all.choice!!.blends.getValue(it).tool }.toSet(), input.choice.used.toSet())
                 assertEquals(input.choice.used.toSet(), (state as SliceJobs.Done).report.uses.map { it.row }.toSet())
             }
@@ -524,7 +559,7 @@ class SliceTest : InstrumentationTestCase() {
                 fun views(v: android.view.View): List<android.view.View> = listOf(v) + ((v as? android.view.ViewGroup)?.let { g -> (0 until g.childCount).flatMap { views(g.getChildAt(it)) } } ?: emptyList())
                 lateinit var sheet: android.app.Dialog
                 fun texts() = views(sheet.window!!.decorView).filterIsInstance<android.widget.TextView>().map { it.text.toString() }
-                instrumentation.runOnMainSync { panel = SlicePanel(screen, project, export); screen.setContentView(panel) }
+                instrumentation.runOnMainSync { panel = SlicePanel(screen, project, export) { it() }; screen.setContentView(panel) }
                 instrumentation.runOnMainSync {
                     sheet = panel.details(done, SliceJobs.input!!)
                     assertTrue(texts().toString(), texts().any { it.startsWith("Safety check passed") })

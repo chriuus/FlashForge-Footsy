@@ -67,6 +67,17 @@ M73 P100 R0
     private fun check(text: String, tools: Set<Int> = setOf(0, 1), family: String = "PLA", sublayers: Boolean = false) =
         GcodeCheck.run(text.toByteArray().inputStream(), tools, family, sublayers)
 
+    @Test fun picturesAreTakenOncePerLayer() {
+        val first = "SET_PRINT_STATS_INFO CURRENT_LAYER=1\n"; val second = "SET_PRINT_STATS_INFO CURRENT_LAYER=2\n"
+        val frame = "TIMELAPSE_TAKE_FRAME\n"
+        assertFalse(check(good).timelapse)
+        val made = check(good.replace(first, first + frame).replace(second, second + frame))
+        assertTrue(made.problems.toString(), made.passed && made.timelapse)
+        for (bad in listOf(good.replace(first, frame + first), good.replace(second, second + frame + frame), good.replace(second, second + "TIMELAPSE_TAKE_FRAME HYPERLAPSE=TRUE\n"),
+            good.replace("G1 X120 Y120 E.7\n", "G1 X120 Y120 E.7\n$frame"), good.replace(first, first + "TIMELAPSE_RENDER\n"), good.replace(first, first + "_TIMELAPSE_NEW_FRAME\n")))
+            assertFalse(bad, check(bad).passed)
+    }
+
     @Test fun outlinesAtTheEdgeOfTheBed() {
         val plain = "POLYGON=[[100,100],[120,100],[120,120],[100,100]]"
         assertTrue(plain in good)
@@ -169,6 +180,18 @@ M73 P100 R0
         val warm = good.replace("nozzle_temperature = 220,220", "nozzle_temperature = 220,230").replace("initial_layer = 220,220", "initial_layer = 220,230")
         assertTrue(check(warm).problems.toString(), check(warm).problems.any { it.contains("its filament is set to 230") })
         assertTrue(check(warm.replace("M109 S220 T1", "M109 S230 T1")).passed)
+    }
+
+    @Test fun aCoolPlateOnlyGetsItsOwnHeat() {
+        fun cool(heat: String, first: String = heat, plate: String = "Cool Plate", command: String = heat) = good.replace("M140 S55", "M140 S$command")
+            .replace("; hot_plate_temp = ", "; cool_plate_temp = $heat,$heat\n; cool_plate_temp_initial_layer = $first,$first\n; curr_bed_type = $plate\n; hot_plate_temp = ")
+        assertEquals(emptyList<String>(), check(cool("40")).problems)
+        assertEquals(emptyList<String>(), check(cool("40", "45", command = "45")).problems)
+        // On a normal plate these numbers mean nothing.
+        assertEquals(emptyList<String>(), check(cool("0", plate = "Textured PEI Plate", command = "55")).problems)
+        for (bad in listOf(cool("40", command = "55"), cool("0", command = "40"), cool("20"), cool("40", "75"), cool("40", plate = "Engineering Plate")))
+            assertTrue(check(bad).problems.single().contains("plate"))
+        assertFalse(check(good.replace("; hot_plate_temp = ", "; curr_bed_type = Cool Plate\n; hot_plate_temp = ")).passed)
     }
 
     @Test fun refusesWrongToolsAndIncompleteFiles() {

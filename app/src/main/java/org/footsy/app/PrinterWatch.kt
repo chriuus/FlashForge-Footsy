@@ -26,6 +26,8 @@ internal data class PrinterStatus(val state: State, val file: String = "", val p
     data class Fan(val name: String, val percent: Int, val turns: Int?, val part: Boolean = false)
     val fan get() = fans.firstOrNull { it.part }
     val active get() = state == State.PRINTING || state == State.PAUSED
+    /** Seconds left, from Orca's [estimate] for the whole print. */
+    fun left(estimate: Double?) = estimate?.let { (it * (1 - progress) * 100 / (speed ?: 100).coerceAtLeast(1)).coerceAtLeast(0.0) }
     /** The first layer has begun. A file from another slicer may not count its layers. */
     val under get() = layer?.let { it >= 1 } ?: (elapsed > 0)
 }
@@ -57,7 +59,7 @@ internal class PrinterWatch(private val mine: MyPrinter, private val changed: ()
     private var missed = 0
     /** Seconds left, estimated from the progress and the speed it runs at now. */
     val left: Double? get() = status?.takeIf { it.active }?.let { s ->
-        file?.takeIf { it.name == s.file }?.estimate?.let { (it * (1 - s.progress) * 100 / (s.speed ?: 100).coerceAtLeast(1)).coerceAtLeast(0.0) } }
+        s.left(file?.takeIf { it.name == s.file }?.estimate) }
     private var file: PrintFile? = null
     private var asked = ""
     private var spoolsAfter = 0L

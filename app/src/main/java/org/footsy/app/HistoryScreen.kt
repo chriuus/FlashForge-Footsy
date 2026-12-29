@@ -24,6 +24,7 @@ internal class HistoryScreen(private val host: MainActivity, private val address
     private val list = ui.column().apply { setPadding(ui.dp(16), ui.dp(4), ui.dp(16), ui.dp(24)) }
     private val main = Handler(Looper.getMainLooper())
     @Volatile private var gone = false
+    @Volatile private var videos = emptyMap<PastPrint, Video>()
 
     init {
         orientation = VERTICAL
@@ -49,7 +50,7 @@ internal class HistoryScreen(private val host: MainActivity, private val address
     private fun load() {
         list.removeAllViews()
         list.add(ui.busy("Reading the history"), 24)
-        SliceJobs.withPrinter(address, { it.history() }) { result ->
+        SliceJobs.withPrinter(address, { link -> link.history()?.also { videos = Video.of(it, runCatching { link.videos() }.getOrDefault(emptyList())) } }) { result ->
             if (gone) return@withPrinter
             list.removeAllViews()
             result.onSuccess { prints ->
@@ -108,11 +109,11 @@ internal class HistoryScreen(private val host: MainActivity, private val address
         fill(ui.column().apply {
             addView(ui.text(JobName.title(print.file), 16, look.ink, 600).apply { maxLines = 2; ellipsize = android.text.TextUtils.TruncateAt.END })
             addView(ui.text(listOfNotNull(print.result.text, took(print)).joinToString(" "), 14, ink(print), 500))
-            addView(ui.text(day(print), 13, look.soft))
+            addView(ui.text(listOfNotNull(day(print), if (print in videos) "Timelapse" else null).joinToString("  ·  "), 13, look.soft))
         }, 12)
         if (print.refusal == null) addView(ui.round(R.drawable.ic_refresh, "Print ${JobName.title(print.file)} again", under = look.well) { again(print) },
             LayoutParams(ui.dp(46), ui.dp(46)).apply { marginStart = ui.dp(8) })
-        contentDescription = listOfNotNull(JobName.title(print.file), listOfNotNull(print.result.text, took(print)).joinToString(" "), day(print)).joinToString(". ")
+        contentDescription = listOfNotNull(JobName.title(print.file), listOfNotNull(print.result.text, took(print)).joinToString(" "), day(print), if (print in videos) "Timelapse" else null).joinToString(". ")
         setOnClickListener { details(print) }
     }
 
@@ -141,12 +142,84 @@ internal class HistoryScreen(private val host: MainActivity, private val address
             if (why == null) add(ui.button("Print again", Ui.Kind.MAIN, R.drawable.ic_refresh) { close(); again(print) }, 18)
             else add(ui.text(why, 15, look.soft), 16)
         }
+        val video = videos[print]
+        if (video != null) add(ui.button("Watch the timelapse", icon = R.drawable.ic_play) { close(); watch(video) }, 10)
+        else if (print.result == PastPrint.Result.FINISHED && host.mine.record(print.file)?.made?.timelapse == true)
+            add(ui.text("There is no timelapse yet. The printer makes the video after the print, which can take a few minutes.", 14, look.soft), 12)
         model(print)?.let { item -> add(ui.button("Open the model", icon = R.drawable.ic_cube) { close(); host.open(item) }, 10) }
+    }
+
+    // ---- Timelapse ----
+
+    /** Loads the whole video first. The printer is slow, and a video that stops all the time is no fun. */
+    private fun watch(video: Video) {
+        val file = File.createTempFile("timelapse-", ".mp4", host.cacheDir)
+        var stopped = false
+        val bar = ui.bar()
+        val wait = ui.sheet("Loading the timelapse", closable = false) { close ->
+            add(bar, 0, ui.dp(10))
+            add(ui.button("Cancel") { stopped = true; close() }, 14)
+        }
+        SliceJobs.withPrinter(address, { link ->
+            if (file.usableSpace < video.size + (100L shl 20)) throw PrinterProblem("There is not enough free storage on this phone for the video.")
+            link.fetch(video, file, { stopped || gone }) { main.post { bar.progress = it } }
+        }) { result ->
+            wait.dismiss()
+            if (gone || stopped) { file.delete(); return@withPrinter }
+            result.onSuccess { play(video, file) }.onFailure {
+                file.delete()
+                ui.tell("Couldn’t load the timelapse", (it as? PrinterProblem)?.message ?: "Try again.")
+            }
+        }
+    }
+
+    private fun play(video: Video, file: File) {
+        val view = object : android.widget.VideoView(host) {
+            var shape = 9f / 16
+            /** As wide as the sheet, but never taller than half the screen. */
+            override fun onMeasure(w: Int, h: Int) {
+                val most = resources.displayMetrics.heightPixels / 2
+                val wide = MeasureSpec.getSize(w)
+                val high = (wide * shape).toInt()
+                if (high <= most) setMeasuredDimension(wide, high) else setMeasuredDimension((most / shape).toInt(), most)
+            }
+        }
+        ui.sheet("Timelapse") {
+            add(FrameLayout(host).apply { addView(view, FrameLayout.LayoutParams(-1, -2, Gravity.CENTER)) }, 4)
+            view.contentDescription = "Timelapse of your print. Tap to pause or play."
+            view.setOnPreparedListener { player ->
+                player.isLooping = true
+                if (player.videoWidth > 0) view.shape = player.videoHeight.toFloat() / player.videoWidth
+                view.requestLayout()
+                view.start()
+            }
+            view.setOnErrorListener { _, _, _ -> view.visibility = View.GONE; add(ui.note("This phone can’t play the video. You can still save it.", false), 8); true }
+            view.setOnClickListener { if (view.isPlaying) view.pause() else view.start() }
+            if (android.os.Build.VERSION.SDK_INT >= 29) add(ui.button("Save to this phone", icon = R.drawable.ic_down) { button -> save(video, file, button) }, 14)
+            view.setVideoPath(file.path)
+        }.setOnDismissListener { view.stopPlayback(); file.delete() }
+    }
+
+    private fun save(video: Video, file: File, button: View) {
+        button.isEnabled = false
+        val app = host.applicationContext
+        thread(name = "video-save") {
+            // The sheet can close and remove the file meanwhile. An open file stays readable.
+            val saved = runCatching { file.inputStream().use { input -> Downloads.save(app, video.file, "video/mp4") { input.copyTo(it) } } }
+            main.post {
+                if (gone) return@post
+                button.isEnabled = saved.isFailure
+                saved.onSuccess { uri -> ui.tell("Timelapse saved", "Downloads/Footsy/${video.file}", "Share") {
+                    host.startActivity(android.content.Intent.createChooser(android.content.Intent(android.content.Intent.ACTION_SEND).setType("video/mp4")
+                        .putExtra(android.content.Intent.EXTRA_STREAM, uri).addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION), null)) }
+                }.onFailure { ui.tell("Couldn’t save the timelapse", "Check the free storage, then try again.") }
+            }
+        }
     }
 
     // ---- Print again ----
 
-    private class Ready(val record: PrintParts.Record, val read: Map<Int, Spool>, val filaments: Filaments)
+    private class Ready(val record: PrintParts.Record, val read: Map<Int, Spool>, val filaments: Filaments, val video: Boolean?)
 
     /** Everything is looked at now, not remembered: the file, the printer and its spools. Nothing starts here. */
     private fun again(print: PastPrint) {
@@ -168,7 +241,7 @@ internal class HistoryScreen(private val host: MainActivity, private val address
             link.requireIdle()
             link.requireSame(sent)
             val record = known ?: check(app, link, sent, { stopped }, ::say).copy(model = old?.model)
-            Ready(record, link.spools(), Filaments.load(app))
+            Ready(record, link.spools(), Filaments.load(app), if (record.made!!.timelapse) link.timelapse() else null)
         }) { result ->
             wait.dismiss()
             if (gone || stopped) return@withPrinter
@@ -177,7 +250,7 @@ internal class HistoryScreen(private val host: MainActivity, private val address
                 val made = ready.record.made!!
                 val spools = host.mine.remember(ready.read)
                 val wrong = PrintStart.problems(made.used, made.colors, made.filaments, made.family, spools) { ready.filaments.of(it, made.family) }
-                if (wrong.isEmpty()) ui.startSheet(pictures[key(print)], print.estimate?.let(::duration) ?: "Print again", print.grams, made.used, made.colors, spools) { begin(ready) }
+                if (wrong.isEmpty()) ui.startSheet(pictures[key(print)], print.estimate?.let(::duration) ?: "Print again", print.grams, made.used, made.colors, spools, made, host.mine.coolPlate, ready.video) { begin(ready) }
                 else stop(print, wrong.joinToString("\n"))
             }.onFailure { stop(print, (it as? PrinterProblem)?.message ?: "Footsy couldn’t check this file. Free some storage, then try again.") }
         }
@@ -193,7 +266,7 @@ internal class HistoryScreen(private val host: MainActivity, private val address
             val made = SlicedFor.read(file) ?: throw PrinterProblem("This file doesn’t say clearly what it was sliced for, so Footsy won’t start it. Slice the model again.")
             val result = GcodeCheck.run(file, made.used.map { it - 1 }.toSet(), made.family, made.sublayers)
             if (!result.passed) throw PrinterProblem("This file doesn’t pass today’s safety check, so Footsy won’t start it. Slice the model again.\n\n" + result.problems.first())
-            return PrintParts.Record(sent, result.parts, result.fixed, made)
+            return PrintParts.Record(sent, result.parts, result.fixed, made.copy(timelapse = result.timelapse))
         } finally { file.delete() }
     }
 
@@ -212,7 +285,7 @@ internal class HistoryScreen(private val host: MainActivity, private val address
         val wait = ui.wait("Starting the print")
         SliceJobs.withPrinter(address, { link ->
             if (link.spools() != ready.read) throw PrinterProblem("The spools on the printer changed. Check them and try again.")
-            link.start(ready.record.sent)
+            link.start(ready.record.sent, ready.record.made!!.timelapse)
         }) { result ->
             starting = false
             wait.dismiss()
@@ -221,6 +294,7 @@ internal class HistoryScreen(private val host: MainActivity, private val address
             // Only a start that certainly did not happen may be tried again, so everything else leads to the printer's status.
             if (why is PrinterProblem && why !is StartUnclear) ui.tell("The print did not start", why.message + "\n\nNothing was started.")
             else {
+                host.follow(true)
                 host.goHome()
                 if (why != null) ui.tell("Look at the printer", why.message ?: "The print may be running.")
             }

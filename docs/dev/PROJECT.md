@@ -61,8 +61,11 @@ Evidence on 2026-12-27: the checker accepted 24 earlier OpenCreator slices from 
 | Very detailed models | A plate with more triangles than the phone can show is simplified for the screen only. Orca gets every triangle. A 5.6 million triangle card that was refused before now opens. On the owner’s phone (Galaxy S25 Ultra, 2026-12-28) a made-up card of that size opened in under 10 seconds and sliced in just under 5 minutes, with about 1.1 GB of memory at the peak. |
 | Plate editing | Standard Orca editing on the phone: select several objects and drag them together, turn, resize and copy them, undo and redo, and turn printing on or off per object. Edits reach the converted file and mark an earlier slice as out of date. Implemented. Models that are off are left out of the copy, including their colors. Turning is around the upright axis only: laying a model on another side, mirroring, stretching one direction and arranging on demand are not built. The warning compares the real outlines from above. |
 | Flow, heat and fans | Modeled on HappyScreen, with Footsy’s own limits because OpenCreator’s are far wider (see [SAFETY](SAFETY.md)). Z offset and pressure advance are left out for now, as the owner asked. Klipper resets the flow at a tool change (`_handle_activate_extruder` in `gcode_move.py`). One value is chosen and sent once, instead of one command per tap. The owner used flow, nozzle, bed, fan and speed during a real print on 2026-12-28 and reported that all of them work. A changed part fan held for several minutes: that file sets the fan on only 16 of its 150 layers. |
+| Build plate | The owner prints on a cool plate that has its PLA and PETG temperatures printed on it, and cool plates differ. So Footsy asks for those numbers instead of using Orca’s 35 °C. The plate belongs to the printer, so it is remembered for all models. |
+| Print alerts | The owner asked for alerts with the app closed. Android allows a foreground service for this. There is no server and no account, so only a print that Footsy knows about is followed. A deeply sleeping phone lets it look only about every ten minutes, so the last ten minutes keep the phone awake enough for a look every 20 seconds. Tested on the emulator in forced deep sleep: the alert came 56 seconds after the end. |
+| Timelapse | Uses the Moonraker Timelapse that OpenCreator installs, without head parking. The videos appear with their print in the history. Rendering on the printer takes minutes. |
 | Shelved | On 2026-12-28 the owner set aside a warning for too little filament, a choice for faster prints, and keeping speed and flow through tool changes. Print speed stays as on HappyScreen. |
-| Failure detection | Footsy reads the status of the Creator 5 AI plugin (port 7180) during a print and warns once when it raises an alarm. It never changes the plugin’s settings, including photo sharing. Alerts with the app closed stay with the plugin and ntfy. |
+| Failure detection | Footsy reads the status of the Creator 5 AI plugin (port 7180) during a print and warns once when it raises an alarm. It never changes the plugin’s settings, including photo sharing. Its alarms with the app closed stay with the plugin and ntfy. |
 | Rows follow tools | A color is written on the project row of its chosen tool because Orca derives T numbers from rows. Recording the choice only in filament_map had no effect. |
 | Open development | Keep code and shareable fixtures in Git. Keep account data, machine addresses, private projects and signing material local. Maintain a separate desktop converter throughout. |
 
@@ -78,7 +81,7 @@ Looked at on the owner’s phone on 2026-12-27: Flash Studio 1.22.0 (its printer
 | Change a part’s color | Yes | In its 3D preview | By tool, not by part |
 | Skip a failed part while printing | Yes, set before the print | Yes | Yes, except parts with a tool change inside |
 | Flow, nozzle, bed and fan | Not seen | Not checked | Yes, nozzle and flow until the next tool change in prints with several tools |
-| Timelapse | Yes | Yes, with a library | **Missing** |
+| Timelapse | Yes | Yes, with a library | Yes, with its print in the history |
 | Models built in | Own library | MakerWorld | Yes, downloads open on the plate |
 | Print speed and light | Not seen | Yes | Yes, speed until the next tool change in prints with several tools |
 | Print again, history | Not seen | Yes | Yes, from the printer’s own history. Only files sliced by Footsy can be started again |
@@ -88,7 +91,7 @@ Looked at on the owner’s phone on 2026-12-27: Flash Studio 1.22.0 (its printer
 | More than four colors | Not seen | Not seen | Yes |
 | Real layer preview, any 3MF, no account | Not seen | Not seen | Yes |
 
-Next: alerts when a print ends or fails while the app is closed. Timelapse comes later. It needs commands that Footsy does not send today, so it needs a review against OpenCreator’s documentation first.
+Alerts with the app closed and timelapse are built. Neither has been used with the real printer yet.
 
 ## The intended phone workflow
 

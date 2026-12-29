@@ -15,6 +15,29 @@ internal class MyPrinter(context: Context) {
         get() = prefs.getBoolean("advanced", false)
         set(on) = prefs.edit().putBoolean("advanced", on).apply()
 
+    /** Tell about a print after Footsy was left. Null until the user decided. */
+    var alerts: Boolean?
+        get() = if (prefs.contains("alerts")) prefs.getBoolean("alerts", false) else null
+        set(on) = prefs.edit().apply { if (on == null) remove("alerts") else putBoolean("alerts", on) }.apply()
+
+    /** The print that [PrintAlerts] follows right now. */
+    var following: String?
+        get() = prefs.getString("following", null)
+        set(file) = prefs.edit().putString("following", file).apply()
+
+    /** A cool plate is on the printer instead of a normal one. */
+    var coolPlate: Boolean
+        get() = prefs.getBoolean("cool", false)
+        set(on) = prefs.edit().putBoolean("cool", on).apply()
+    /** The temperature printed on the user's cool plate. Null until it was entered. */
+    fun cool(family: String) = prefs.getString("cool$family", null)?.toIntOrNull()?.takeIf { it in Limits.cool(family) }
+    fun cool(family: String, celsius: Int) = prefs.edit().putString("cool$family", "$celsius").apply()
+    var timelapse: Boolean
+        get() = prefs.getBoolean("timelapse", false)
+        set(on) = prefs.edit().putBoolean("timelapse", on).apply()
+    /** The choices for this model together with the plate it will print on and the timelapse. */
+    fun extras(export: CreatorExport) = export.extras.copy(bed = if (coolPlate) export.slots.firstOrNull()?.let { cool(it.material) } else null, timelapse = timelapse)
+
     /** Files that Footsy sent to a printer, with what it knows about their parts. */
     fun remember(record: PrintParts.Record) = prefs.edit().putString("sent",
         PrintParts.write(listOf(record) + PrintParts.read(prefs.getString("sent", null)).filter { it.sent.name != record.sent.name })).apply()

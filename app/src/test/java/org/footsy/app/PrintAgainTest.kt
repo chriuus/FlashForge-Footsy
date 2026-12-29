@@ -47,11 +47,36 @@ class PrintAgainTest {
         // Only the end of a long file counts.
         val file = folder.newFile().apply { writeText("; filament_type = ABS\n" + "G1 X1\n".repeat(20_000) + tail) }
         assertEquals(made, SlicedFor.read(file))
+        // The plate it was made for.
+        val plates = "; curr_bed_type = Cool Plate\n; cool_plate_temp_initial_layer = 0,40,45\n; textured_plate_temp_initial_layer = 0,55,60\n"
+        assertEquals("Cool plate, bed at 40 °C", SlicedFor.parse(tail + plates)!!.plate)
+        assertEquals("Normal plate, bed at 55 °C", SlicedFor.parse(tail + plates.replace("Cool Plate", "Textured PEI Plate"))!!.plate)
+        assertNull(SlicedFor.parse(tail + plates.replace("Cool Plate", "Engineering Plate")))
+        assertNull(made.plate)
+        SlicedFor.parse(tail + plates)!!.let { assertEquals(it, SlicedFor.read(JsonParser.parseString(it.write().toString()).asJsonObject)) }
+        // As version 0.11 remembered it.
+        assertEquals(made, SlicedFor.read(made.write().apply { remove("cool") }))
         // Anything unclear is no answer.
         for ((from, to) in listOf("12.50" to "x", "#ffeb3b" to "yellow", "PLA;PLA;PLA" to "PLA;PETG;PLA", "PLA;PLA;PLA" to "PLA;ABS;ABS", "0.00, 0.00\n" to "0.00, 9.00\n",
             "; filament_type" to "; filament_kind", "0.00, 12.50, 3.00" to "0.00, 0.00, 0.00")) assertNull(to, SlicedFor.parse(tail.replace(from, to)))
         assertNull(SlicedFor.parse(tail + tail))
         assertNull(SlicedFor.parse(""))
+    }
+
+    @Test fun tellsWhatHappenedToAPrint() {
+        val file = "Footsy-Frog-Plate-1-1228-160800.gcode"
+        fun news(before: PrinterStatus.State, now: PrinterStatus.State, name: String = file, message: String = "") = PrintNews.between(before, PrinterStatus(now, name, message = message), file)
+        val printing = PrinterStatus.State.PRINTING; val paused = PrinterStatus.State.PAUSED
+        assertEquals(PrintNews("Your print is done", "Frog is finished. Clear the bed before the next print."), news(printing, PrinterStatus.State.FINISHED))
+        assertEquals("Print canceled", news(printing, PrinterStatus.State.CANCELED)!!.title)
+        for (bad in listOf(PrinterStatus.State.FAILED, PrinterStatus.State.NOT_READY)) assertEquals("Your print stopped with a problem", news(printing, bad)!!.title)
+        assertEquals("Heater error", news(printing, PrinterStatus.State.FAILED, message = "Heater error\nmore")!!.text)
+        assertEquals("Your print stopped with a problem", news(printing, PrinterStatus.State.NOT_READY, "")!!.title)
+        assertEquals("Your print has ended", news(printing, PrinterStatus.State.IDLE, "")!!.title)
+        assertEquals("Your print is paused", news(printing, paused)!!.title)
+        // Once is enough, and going on is no news.
+        for ((a, b) in listOf(paused to paused, printing to printing, paused to printing)) assertNull(news(a, b))
+        for (state in listOf(printing, paused, PrinterStatus.State.FINISHED, PrinterStatus.State.FAILED)) assertNull(news(printing, state, "other.gcode"))
     }
 
     @Test fun keepsWhatItKnowsAboutASentFile() {
@@ -88,6 +113,19 @@ class PrintAgainTest {
         assertEquals(emptyList<PastPrint>(), PrinterLink.history(JsonParser.parseString("{}").asJsonObject))
     }
 
+    @Test fun findsTheVideoOfAPrint() {
+        fun print(id: String, start: Double, file: String = "Footsy-Frog-Plate-1-1228-160800.gcode", result: PastPrint.Result = PastPrint.Result.FINISHED) =
+            PastPrint(id, file, result, start, 100.0, null, null, null, "", emptyList(), null)
+        fun video(print: String, made: Double) = Video("timelapse_${print}_20261228_2140.mp4", 5, made)
+        val frog = "Footsy-Frog-Plate-1-1228-160800.gcode"
+        val a = print("a", 1000.0); val b = print("b", 2000.0); val c = print("c", 3000.0, result = PastPrint.Result.RUNNING); val d = print("d", 1500.0, "folder/dragon.gcode")
+        val first = video(frog, 1200.0); val second = video(frog, 2300.0); val dragon = video("dragon.gcode", 1900.0)
+        assertEquals(mapOf(a to first, b to second, d to dragon), Video.of(listOf(c, b, d, a), listOf(second, dragon, first, video("else.gcode", 5000.0), video(frog, 500.0))))
+        // A second try of the same video replaces the first.
+        val again = first.copy(made = 1300.0)
+        assertEquals(mapOf(a to again), Video.of(listOf(a), listOf(again, first)))
+    }
+
     @Test fun readsAFileBack() {
         val name = "Footsy-Frog-Plate-1-1228-160800.gcode"
         val body = "G1 X1 Y1\n".repeat(30_000)
@@ -105,6 +143,9 @@ class PrintAgainTest {
                 val (status, text) = when {
                     "/server/files/metadata?" in line -> 200 to """{"result":{"size":${body.length},"modified":$modified}}"""
                     "/server/files/gcodes/$name " in line -> code to give
+                    "/server/files/directory?path=timelapse" in line -> code to """{"result":{"dirs":[],"files":[{"filename":"ffmpeg","size":123,"modified":5},
+                        {"filename":"timelapse_$name _2.mp4","size":${body.length},"modified":5.5},{"filename":"empty.mp4","size":0,"modified":5},{"filename":"a.jpg","size":7,"modified":5}]}}"""
+                    "/server/files/timelapse/timelapse_$name%20_2.mp4 " in line -> 200 to give
                     "/server/history/list" in line -> code to """{"result":{"count":1,"jobs":[${job("completed")}]}}"""
                     else -> 500 to "{}"
                 }
@@ -127,6 +168,12 @@ class PrintAgainTest {
             assertThrows(PrinterProblem::class.java) { link.fetch(sent, file, { true }) }
 
             assertEquals(1, link.history()!!.size)
+            val video = link.videos().single()
+            assertEquals(Video("timelapse_$name _2.mp4", body.length.toLong(), 5.5), video)
+            link.fetch(video, file, { false }) { }
+            assertEquals(body, file.readText())
+            code = 400
+            assertEquals(emptyList<Video>(), link.videos())
             code = 404
             assertNull(link.history())
             assertTrue(seen.toString(), seen.all { it.startsWith("GET ") })
