@@ -108,6 +108,12 @@ Alerts with the app closed and timelapse are built. Neither has been used with t
 
 This works through a VPN. The owner used Footsy over a cell connection on 2026-12-28, with Tailscale on the phone and the printer’s home address, and the camera worked. Slicing stays on the phone. Never publish an open Moonraker endpoint. A lost connection after an upload requires checking the printer before offering another start. A notification never authorizes changing a job.
 
+Ways without a computer at home, looked at on 2026-12-29. Nothing here is built or tried yet:
+
+- **Tailscale on the printer itself.** Free for private use, encrypted from phone to printer, and the camera works too. A [community guide](https://github.com/FlashForge-C5-Modding-Group/Creator-5-Mods/tree/main/Intermediate/Tailscale%20Remote%20Access) did it on a Creator 5 with the stock firmware, through Entware and in userspace mode. Open: whether it runs under OpenCreator, and what it costs in memory and processor time during a print, above all on printers with 256 MB. Footsy already accepts Tailscale addresses.
+- **OctoEverywhere.** There is an [independent plugin](https://github.com/KidCe/opencreator-octoeverywhere) for OpenCreator. Other apps may connect, with video, but only for printer owners who pay for its [Supporter Perks](https://docs.octoeverywhere.com/app-connections/overview/). Its documentation does not promise end-to-end encryption.
+- **A relay of our own.** Small enough for the free plan of [Cloudflare Durable Objects](https://developers.cloudflare.com/durable-objects/platform/pricing/) without video. It needs a program on the printer, pairing, end-to-end encryption and somebody who runs it for years.
+
 ## Open questions
 
 - Which OrcaStudio scene controls and renderer give the best interaction latency, memory use and mixed-color fidelity? Compare the same painted plates before replacing the viewer.
