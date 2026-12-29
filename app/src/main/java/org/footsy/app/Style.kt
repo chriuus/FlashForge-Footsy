@@ -165,6 +165,21 @@ internal class Ui(val context: Context) {
         }
         setOnClickListener { run(this) }
     }
+    /** Equal parts side by side, with button labels on one line. Very large text gets the full width instead. */
+    fun beside(views: List<View>, gap: Int = 10) = LinearLayout(context).apply {
+        val stack = context.resources.configuration.fontScale > 1.3f
+        orientation = if (stack) LinearLayout.VERTICAL else LinearLayout.HORIZONTAL
+        isBaselineAligned = false
+        views.forEachIndexed { i, view ->
+            if (view is Button && !stack) {
+                view.setPadding(dp(8), 0, dp(8), 0)
+                view.maxLines = 1
+                view.setAutoSizeTextTypeUniformWithConfiguration(11, 16, 1, android.util.TypedValue.COMPLEX_UNIT_SP)
+            }
+            if (stack) add(view, if (i > 0) gap else 0)
+            else addView(view, LinearLayout.LayoutParams(0, -1, 1f).apply { if (i > 0) marginStart = dp(gap) })
+        }
+    }
     fun enable(view: View, on: Boolean) { view.isEnabled = on; view.alpha = if (on) 1f else .4f }
 
     /** Round button that floats over a picture or sits in a header. */

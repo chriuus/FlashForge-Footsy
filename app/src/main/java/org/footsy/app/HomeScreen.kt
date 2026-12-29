@@ -154,21 +154,17 @@ internal class HomeScreen(private val host: MainActivity) : ScrollView(host) {
         }
         val order = host.watch.order
         if (order != null) add(ui.busy(when (order) { Order.PAUSE -> "Pausing"; Order.RESUME -> "Resuming"; Order.CANCEL -> "Canceling" }), 12)
-        else add(LinearLayout(host).apply {
+        else {
             val main = if (s.state == State.PAUSED) ui.button("Resume", icon = R.drawable.ic_play) { host.sheets.order(Order.RESUME) }
                 else ui.button("Pause", icon = R.drawable.ic_pause) { host.sheets.order(Order.PAUSE) }
-            addView(main, LinearLayout.LayoutParams(0, -2, 1f))
-            addView(ui.button("Cancel", icon = R.drawable.ic_stop) { host.sheets.order(Order.CANCEL) },
-                LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = ui.dp(10) })
-        }, 14)
+            add(ui.beside(listOf(main, ui.button("Cancel", icon = R.drawable.ic_stop) { host.sheets.order(Order.CANCEL) })), 14)
+        }
         if (order == null) {
             val printing = s.state == State.PRINTING
             val more = listOfNotNull(
                 s.speed?.takeIf { printing }?.let { ui.button("Speed $it%", icon = R.drawable.ic_speed) { host.sheets.speed() }.apply { ui.enable(this, !host.watch.changing) } },
                 s.flow?.takeIf { printing }?.let { ui.button("Flow $it%", icon = R.drawable.ic_flow) { host.sheets.flow() }.apply { ui.enable(this, !host.watch.changing) } })
-            if (more.isNotEmpty()) add(LinearLayout(host).apply {
-                more.forEachIndexed { i, button -> addView(button, LinearLayout.LayoutParams(0, -2, 1f).apply { if (i > 0) marginStart = ui.dp(10) }) }
-            }, 10)
+            if (more.isNotEmpty()) add(ui.beside(more), 10)
             if (host.sheets.skippable) add(ui.button("Skip a part", icon = R.drawable.ic_skip) { host.sheets.parts() }, 10)
         }
     }
@@ -192,8 +188,7 @@ internal class HomeScreen(private val host: MainActivity) : ScrollView(host) {
             nozzle?.let { heat(if (s.active || it.target > 0) "Nozzle ${it.head}" else "Nozzles", it) { host.sheets.nozzle() } },
             s.bed?.let { heat("Bed", it) { host.sheets.bed() } },
             s.fan?.let { one("Part fan", if (it.percent == 0) "Off" else "${it.percent}%", it.turns?.takeIf { n -> n > 0 }?.let { n -> "$n rpm" } ?: "Cooling", false) { host.sheets.fans() } })
-        return if (all.isEmpty()) null else LinearLayout(host).apply {
-            all.forEachIndexed { i, tile -> addView(tile, LinearLayout.LayoutParams(0, -1, 1f).apply { if (i > 0) marginStart = ui.dp(8) }) } }
+        return if (all.isEmpty()) null else ui.beside(all, 8)
     }
 
     /** Footsy's own files are named by time, which says nothing to a person. */

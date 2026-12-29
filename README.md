@@ -7,10 +7,11 @@
 Footsy is an Android app for Flashforge Creator 5 owners who run [OpenCreator](https://opencreatorcfw.github.io/) firmware. It finds, slices, sends and watches prints from your phone. You don't need a PC to slice.
 
 <p align="center">
-<img src="docs/images/home.png" alt="Home screen during a print, with progress, controls, temperatures and spools" width="200">
-<img src="docs/images/model.png" alt="A sliced four-color model, ready to send" width="200">
-<img src="docs/images/colors.png" alt="A seven-color model matched to four spools" width="200">
-<img src="docs/images/layers.png" alt="The sliced layers of the model" width="200">
+<img src="docs/images/home.png" alt="Home screen during a print, with progress, controls, temperatures and spools" width="160" align="top">
+<img src="docs/images/camera.png" alt="Live camera picture during a print, with pause and full screen buttons" width="160" align="top">
+<img src="docs/images/model.png" alt="A sliced four-color model, ready to send" width="160" align="top">
+<img src="docs/images/colors.png" alt="A seven-color model matched to four spools" width="160" align="top">
+<img src="docs/images/layers.png" alt="The sliced layers of the model" width="160" align="top">
 </p>
 
 > [!IMPORTANT]
@@ -23,7 +24,8 @@ Footsy is an Android app for Flashforge Creator 5 owners who run [OpenCreator](h
 - **More than four colors.** Extra colors are mixed from your spools or combined with a similar one. You see the result before you slice.
 - **Slices on the phone with OrcaSlicer.** Choose quality, infill, walls, supports and brim, then look through the real layers.
 - **Fits your plate.** Move, turn, resize, copy or leave out models. Plates made for larger printers are rearranged.
-- **Controls the print.** Live camera, pause, cancel, skip a failed part, speed, flow, temperatures, part fan and light.
+- **Shows the camera.** Live video on the home screen or full screen.
+- **Controls the print.** Pause, cancel, skip a failed part, speed, flow, temperatures, part fan and light.
 - **Shows failure detection** from the Creator 5 AI plugin, if you use it.
 
 ## What you need
