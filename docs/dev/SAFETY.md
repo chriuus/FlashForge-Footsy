@@ -54,7 +54,7 @@ The [opt-in ARM64 engine test](../../engine/README.md) accepts a generated cube,
 
 The order is sent once. Footsy then reads whether the print continues and says so if it does not. A plain resume is not offered after a runout, because it would continue with an empty nozzle.
 
-**Nozzle wiper.** `SET_PIN PIN=purge_wipe VALUE=` takes 0 or 1. It is the switch behind OpenCreator’s `C5_MISC_PURGE_WIPE_ON` and `_OFF`, no wire hangs on it, and it moves nothing when it is sent. OpenCreator keeps it for all later prints and then wipes at a saved place after each purge, [right beside a docked tool](https://github.com/FlashForge-C5-Modding-Group/opencreator-fs/blob/main/config-docs/CREATOR5_TOOLCHANGER.md#purge-wipe). It checks that place itself and refuses the switch when it is out of reach, but it can’t know whether a pad is there. Therefore:
+**Nozzle wiper.** `SET_PIN PIN=purge_wipe VALUE=` takes 0 or 1. It is the switch behind OpenCreator’s `C5_MISC_PURGE_WIPE_ON` and `_OFF`, no wire hangs on it, and it moves nothing when it is sent. OpenCreator keeps it for all later prints, unless a file sets `PURGE_WIPE=` in its own `C5_PRINT_START`, as OrcaSlicer’s OpenCreator Send plugin can. It then wipes at a saved place after each purge, [right beside a docked tool](https://github.com/FlashForge-C5-Modding-Group/opencreator-fs/blob/main/config-docs/CREATOR5_TOOLCHANGER.md#purge-wipe). It checks that place itself and refuses the switch when it is out of reach, but it can’t know whether a pad is there. Therefore:
 
 - Turning it on needs an idle printer and a yes to the question whether the wiper is installed. Turning it off works at any time.
 - Footsy reads the setting back afterwards and says so if it did not change. It never sends the command twice.

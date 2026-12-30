@@ -314,7 +314,7 @@ internal class PrinterSheets(private val host: MainActivity) {
                 return@ask
             }
             ui.list("Nozzle wiper", "After each purge, the printer cools the filament for a moment and wipes the nozzle on a pad beside the purge bucket. " +
-                "This happens at the start of a print and after a pause or a new spool, not at every tool change.\n\nThe printer keeps this setting for every print, also for prints from other apps.", listOf(
+                "This happens at the start of a print and after a pause or a new spool, not at every tool change.\n\nThe printer keeps this setting. Files from other apps can override it: in OrcaSlicer’s OpenCreator Send window, check Purge wipe under Print options too.", listOf(
                 Ui.Item("On", "Needs a wipe pad beside the purge bucket", chosen = on) { if (!on) fitted() },
                 Ui.Item("Off", chosen = !on) { if (on) wipe(false) },
                 Ui.Item("The parts you need", "A bucket with a wiper that you can print", icon = R.drawable.ic_cube) { bucket(::wiper) },
