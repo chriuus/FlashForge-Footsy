@@ -58,7 +58,9 @@ class PrinterSendTest {
             else if (it.startsWith("SET_FAN_SPEED FAN=fanM106 SPEED=")) fan = it.substringAfterLast('=')
             else if (it.startsWith("SET_HEATER_TEMPERATURE HEATER=")) heat[it.substringAfter("HEATER=").substringBefore(' ')] = it.substringAfterLast('=').toDouble()
             else if (it.startsWith("SET_LED LED=chamber_led WHITE=")) light = "[[0.0,0.0,0.0,${it.substring(30, 31)}.0]]"
+            else if (it.startsWith("SET_PIN PIN=purge_wipe VALUE=")) wipe = it.substringAfterLast('=') + ".0"
             else gone.add(it.removePrefix("EXCLUDE_OBJECT NAME=")); 200 to """{"result":"ok"}""" }
+        var wipe: String? = "0.0"
         var start: () -> Pair<Int, String>? = { 200 to """{"result":"ok"}""" }
         val posts get() = seen.filter { it.line.startsWith("POST") }
 
@@ -96,6 +98,8 @@ class PrinterSendTest {
                 200 to """{"result":{"status":{"$name":{${heat[name]?.let { "\"temperature\":25.0,\"target\":$it" }.orEmpty()}}}}}""" }
             r.line.startsWith("GET /printer/objects/query?led%20chamber_led ") ->
                 200 to """{"result":{"status":{"led chamber_led":${light?.let { "{\"color_data\":$it}" } ?: "{}"}}}}"""
+            r.line.startsWith("GET /printer/objects/query?output_pin%20purge_wipe ") ->
+                200 to """{"result":{"status":{${wipe?.let { "\"output_pin purge_wipe\":{\"value\":$it}" }.orEmpty()}}}}"""
             else -> 500 to "{}"
         }
 
@@ -324,6 +328,29 @@ class PrinterSendTest {
         script = { null }; problem("later") { link.light(false) }
         light = null; problem("does not report a chamber light") { link.light(true) }
         assertEquals(3, posts.size)
+    }
+
+    @Test fun switchesTheWipeAfterAPurge() = printer { link ->
+        assertEquals(false, link.wipes())
+        link.wipe(true); assertEquals(true, link.wipes())
+        // A loose pad can be switched off at any time.
+        for (state in listOf("printing", "paused")) { job = state; wipe = "1.0"; link.wipe(false); assertEquals(false, link.wipes()) }
+        assertEquals(listOf(1, 0, 0).map { "SET_PIN PIN=purge_wipe VALUE=$it" }, scripts)
+    }
+
+    @Test fun turnsTheWipeOnOnlyWhenThePrinterCanTakeIt() = printer { link ->
+        for (state in listOf("printing" to "is printing", "paused" to "is paused")) { job = state.first; problem(state.second) { link.wipe(true) } }
+        job = "standby"; idle = "Printing"; problem("busy") { link.wipe(true) }; idle = "Ready"
+        printer = "shutdown"; problem("not ready") { link.wipe(true) }; printer = "ready"
+        wipe = null; assertNull(link.wipes()); unsent("can’t wipe after a purge") { link.wipe(true) }; wipe = "0.0"
+        assertEquals(0, posts.size)
+        // The reason of OpenCreator reaches the user.
+        script = { 400 to """{"error":{"message":"Pad too close to the docks"}}""" }; problem("Pad too close to the docks") { link.wipe(true) }
+        script = { 200 to """{"result":"ok"}""" }; problem("did not change this") { link.wipe(true) }
+        // A lost answer is never sent twice. What the printer reports counts.
+        script = { null }; problem("did not confirm") { link.wipe(true) }
+        script = { wipe = "1.0"; null }; link.wipe(true)
+        assertEquals(4, posts.size)
     }
 
     private fun Fake.unsent(part: String, run: () -> Unit) {

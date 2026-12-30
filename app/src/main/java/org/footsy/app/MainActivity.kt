@@ -208,12 +208,14 @@ class MainActivity : Activity() {
 
     // ---- MakerWorld ----
 
-    internal fun showShop() {
+    /** The website where the user left it, or at [page]. */
+    internal fun showShop(page: String? = null) {
         at = At.SHOP
         home = null
         layers = null
         val screen = shop ?: ShopScreen(this, pages).also { shop = it }
         screen.resume()
+        page?.let(screen::visit)
         cover(tabs(screen)) { if (!screen.back()) showDevice() }
     }
     /** The website waits in the background, so the way back leads to the same spot. A download goes on. */

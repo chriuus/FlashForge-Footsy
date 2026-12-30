@@ -84,7 +84,7 @@ internal data class AiStatus(val printing: Boolean, val raised: Boolean, val dou
  * The only connection to the printer, OpenCreator through Moonraker. It reads status, history and camera, uploads a checked
  * file without starting it, starts exactly that file as a separate step, and pauses, resumes or cancels a print that
  * the user sees. The only G-code it can send is one line at a time for that: leave out a part, set speed, flow, heat or part
- * fan, switch the light, or go on after filament ran out. It has no way to write moves, configure or delete anything.
+ * fan, switch the light or the wipe after a purge, or go on after filament ran out. It has no way to write moves, configure or delete anything.
  */
 internal class PrinterLink(address: String) {
     private val host: String
@@ -442,6 +442,25 @@ internal class PrinterLink(address: String) {
         }
     }
 
+    /** Whether the printer wipes the nozzle on a pad after each purge. Null when this version of OpenCreator can't. */
+    fun wipes(): Boolean? = query(locate(), listOf(WIPE))[WIPE].fields()["value"].number()?.let { it > 0 }
+
+    /**
+     * Turns OpenCreator's own wipe after each purge on or off, for all prints from now on. It moves nothing by itself. Turning it on
+     * needs an idle printer. Turning it off works at any time, because a pad that came loose should never have to wait.
+     * OpenCreator refuses to turn it on when the saved place of the pad is out of reach, and its reason is passed on.
+     */
+    fun wipe(on: Boolean) {
+        if (wipes() == null) no("This version of OpenCreator can’t wipe after a purge. Update OpenCreator first.")
+        if (on) requireIdle()
+        val unclear = "The printer did not confirm this yet. Look at it again in a moment. Footsy did not send it twice."
+        try { script("SET_PIN PIN=purge_wipe VALUE=${if (on) 1 else 0}", unclear) } catch (e: StartUnclear) {
+            if (runCatching { wipes() }.getOrNull() != on) throw e
+            return
+        }
+        if (wipes() != on) throw PrinterProblem("The printer did not change this. Look at its screen for a message.")
+    }
+
     /** Sends one of the few lines of G-code in this class. */
     private fun script(line: String, unclear: String) =
         command(locate(), SCRIPT, JsonObject().apply { addProperty("script", line) }.toString(), "The printer refused.", unclear)
@@ -616,6 +635,8 @@ internal class PrinterLink(address: String) {
         /** The name in OpenCreator's configuration. */
         private const val LIGHT = "led chamber_led"
         private const val BED = "heater_bed"
+        /** A setting that OpenCreator keeps. It looks like an output, but no wire hangs on it. */
+        private const val WIPE = "output_pin purge_wipe"
         private val HEADS = listOf("extruder", "extruder1", "extruder2", "extruder3")
         private const val FRAMES = "gcode_macro " + Extras.FRAME
         private const val CHANGER = "creator5_toolchanger"

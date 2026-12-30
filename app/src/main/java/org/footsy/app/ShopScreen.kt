@@ -154,6 +154,12 @@ internal class ShopScreen(private val host: MainActivity, state: Bundle?) : Line
         failed.visibility = View.VISIBLE
     }
 
+    /** Opens one page of MakerWorld. */
+    fun visit(page: String) {
+        failed.visibility = View.GONE
+        web?.loadUrl(page) ?: browse(null, page)
+    }
+
     private fun reload() {
         failed.visibility = View.GONE
         web?.let { if (it.url == null) it.loadUrl(Shop.HOME) else it.reload() }

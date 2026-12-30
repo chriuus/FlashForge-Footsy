@@ -305,6 +305,53 @@ internal class PrinterSheets(private val host: MainActivity) {
         if (host.watch.status?.state == PrinterStatus.State.PRINTING) Ui.Item("Pause the print", icon = R.drawable.ic_pause) { order(Order.PAUSE) } else null,
         Ui.Item("It looks fine", icon = R.drawable.ic_check) {})) }
 
+    /** OpenCreator's wipe after each purge. The printer keeps the setting, so it is read every time. */
+    fun wiper() {
+        if (mine.address == null) { address(::wiper); return }
+        ask("Reading the setting", { it.wipes() }) { on ->
+            if (on == null) {
+                ui.tell("No nozzle wiper here", "This version of OpenCreator can’t wipe after a purge. Update OpenCreator to use it.")
+                return@ask
+            }
+            ui.list("Nozzle wiper", "After each purge, the printer cools the filament for a moment and wipes the nozzle on a pad beside the purge bucket. " +
+                "This happens at the start of a print and after a pause or a new spool, not at every tool change.\n\nThe printer keeps this setting for every print, also for prints from other apps.", listOf(
+                Ui.Item("On", "Needs a wipe pad beside the purge bucket", chosen = on) { if (!on) fitted() },
+                Ui.Item("Off", chosen = !on) { if (on) wipe(false) },
+                Ui.Item("The parts you need", "A bucket with a wiper that you can print", icon = R.drawable.ic_cube) { bucket(::wiper) },
+                Ui.Item("Wipers for each tool", "They work without a setting", icon = R.drawable.ic_layers) { holders() }))
+        }
+    }
+
+    /** The printer can't tell whether a pad is there, and where it should be the head comes close to a docked tool. */
+    private fun fitted() { ui.list("Is the wiper installed?", "The printer can’t check this. It moves the nozzle to the place where OpenCreator expects the pad. " +
+        "Without a pad nothing gets cleaned, and a pad or holder in the wrong place can be hit.\n\n" +
+        "Test it once with a cold nozzle before you print. The test moves slowly and doesn’t purge.", listOf(
+        Ui.Item("Yes, turn it on", icon = R.drawable.ic_check) { wipe(true) },
+        Ui.Item("How to test it", icon = R.drawable.ic_play) { trace() },
+        Ui.Item("No, show me the parts", icon = R.drawable.ic_cube) { bucket(::fitted) })) }
+
+    private fun wipe(on: Boolean) = ask(if (on) "Turning the wiper on" else "Turning the wiper off", { it.wipe(on) }) {
+        if (on) ui.tell("The wiper is on", "The printer wipes the nozzle after each purge from now on. Watch the first time.", "How to test it") { trace() }
+        else ui.tell("The wiper is off", "The printer purges without wiping.") }
+
+    private fun bucket(back: () -> Unit) { ui.list("A bucket with a wiper", "Spam N Rice made this purge bucket for OpenCreator. It comes with a blocking lever and holds a wipe pad of the Bambu Lab A1 or A1 mini, " +
+        "which you buy separately. Pick the files for your pad and follow the pictures on the page.\n\nMount it exactly as shown. OpenCreator wipes at a fixed place.", listOf(
+        Ui.Item("Open it on MakerWorld", "OpenCreator Creator 5 / 5 Pro Poop Bucket", icon = R.drawable.ic_cube) { host.showShop(BUCKET) },
+        Ui.Item("Other parts for OpenCreator", "The project’s own list", icon = R.drawable.ic_web) { host.more.open(MODS) },
+        Ui.Item("Back", icon = R.drawable.ic_back) { back() })) }
+
+    /** Footsy never sends these, because they move the head. */
+    private fun trace() { ui.list("Test the wiper once", "Do this at the printer, with cold nozzles, an empty plate and nothing printing.\n\n" +
+        "1.  Open Fluidd and tap Home All.\n\n2.  Type T0 in its console to pick up a tool.\n\n3.  Type C5_PURGE_WIPE_TRACE and watch. The nozzle has to stay on the pad and touch nothing else.\n\n" +
+        "Keep a hand on the emergency stop. If the nozzle misses the pad, turn the wiper off and follow OpenCreator’s guide.", listOf(
+        Ui.Item("Open OpenCreator’s guide", icon = R.drawable.ic_web) { host.more.open(WIPING) },
+        Ui.Item("Back", icon = R.drawable.ic_back) { wiper() })) }
+
+    private fun holders() { ui.list("Wipers for each tool", "These are small pads on the rests where the four nozzles park. They touch the nozzle whenever its tool comes or goes, " +
+        "so there is nothing to turn on or off. OpenCreator has no setting for them.\n\nThey don’t need the wiper at the purge bucket, and that one doesn’t need them.", listOf(
+        Ui.Item("Open them on Printables", "Creator 5 / 5 Pro nozzle wipers, suggested by Spam N Rice", icon = R.drawable.ic_web) { host.more.open(PADS) },
+        Ui.Item("Back", icon = R.drawable.ic_back) { wiper() })) }
+
     /** What the AI check does. Its settings stay on its own page. */
     fun ai() {
         val ai = host.watch.ai ?: return
@@ -388,6 +435,10 @@ internal class PrinterSheets(private val host: MainActivity) {
     }
 
     private companion object {
+        const val BUCKET = "https://makerworld.com/en/models/3756397-opencreator-creator-5-5-pro-poop-bucket"
+        const val PADS = "https://www.printables.com/model/1798656-flashforge-creator-5pro-nozzle-wipers"
+        const val MODS = "https://opencreatorcfw.github.io/extras/printable-mods/"
+        const val WIPING = "https://opencreatorcfw.github.io/cfw/toggle-features/purge-wipe-and-doors/"
         const val IDLE = "Only heat it when someone is near the printer. OpenCreator normally turns the heat off after 10 minutes without a print."
         val MORE = listOf("Red" to "#C12E1F", "Orange" to "#FF6A13", "Green" to "#00AE42", "Blue" to "#0A2989", "Purple" to "#5E43B7", "Gray" to "#8E9089")
     }

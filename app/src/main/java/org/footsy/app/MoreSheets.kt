@@ -16,6 +16,7 @@ internal class MoreSheets(private val host: MainActivity) {
     fun menu() = ui.list("More", null, listOf(
         Ui.Item("Printer address", host.mine.address ?: "Not connected yet", icon = R.drawable.ic_printer) { host.sheets.address {} },
         Ui.Item("Print alerts", if (host.mine.alerts == true && PrintAlerts.allowed(host)) "On" else "Off", icon = R.drawable.ic_bell) { alerts() },
+        Ui.Item("Nozzle wiper", "Clean the nozzle after each purge", icon = R.drawable.ic_wipe) { host.sheets.wiper() },
         Ui.Item("Use it away from home", "Through a private connection", icon = R.drawable.ic_web) { away() },
         Ui.Item("Add another phone", "For someone else at home", icon = R.drawable.ic_plus) { person() },
         Ui.Item("About Footsy", "Version, source code and licenses", icon = R.drawable.ic_more) { about() }))
@@ -114,7 +115,7 @@ internal class MoreSheets(private val host: MainActivity) {
         runCatching { host.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("market://details?id=$TAILSCALE"))) }
             .onFailure { open("https://play.google.com/store/apps/details?id=$TAILSCALE") }
     }
-    private fun open(page: String) {
+    fun open(page: String) {
         runCatching { host.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(page))) }
             .onFailure { ui.tell("No browser found", "Open this page on another device: $page") }
     }
